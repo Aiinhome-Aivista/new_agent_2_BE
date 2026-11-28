@@ -415,6 +415,12 @@ class BaselineRepository:
                     baseline["project_phases"] = art.get("project_phases")
                 if art.get("roles_register"):
                     baseline["roles_register"] = art.get("roles_register")
+                if art.get("customer_dependencies"):
+                    baseline["customer_dependencies"] = art.get("customer_dependencies")
+                if art.get("work_packages"):
+                    baseline["work_packages"] = art.get("work_packages")
+                if art.get("hitl_conflict") and (not baseline.get("hitl_conflict") or art["hitl_conflict"].get("resolution")):
+                    baseline["hitl_conflict"] = art.get("hitl_conflict")
                 if art.get("work_items"):
                     db_items_by_cid = {}
                     db_items_by_name = {}

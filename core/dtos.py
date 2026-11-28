@@ -75,7 +75,9 @@ class BaselineUIDTO(BaseModel):
     summary: Dict[str, Any] = Field(default_factory=dict)
     contract: Dict[str, Any] = Field(default_factory=dict)
     hitl_conflict: Optional[Dict[str, Any]] = None
+    requires_hitl: bool = False
     project_phases: List[Dict[str, Any]] = Field(default_factory=list)
+    work_packages: List[Dict[str, Any]] = Field(default_factory=list)
     work_items: List[Dict[str, Any]] = Field(default_factory=list)
     scope_items: List[Dict[str, Any]] = Field(default_factory=list)
     payment_milestones: List[Dict[str, Any]] = Field(default_factory=list)
@@ -219,6 +221,24 @@ def to_lean_baseline_ui_dto(raw_artifact: Dict[str, Any], project_id: int = 0) -
     cust_deps = raw_artifact.get("customer_dependencies") or []
     commitments = raw_artifact.get("commitments") or []
     phases = raw_artifact.get("project_phases") or raw_artifact.get("timeline_facts", {}).get("raw_named_phases", [])
+    work_packages = raw_artifact.get("work_packages") or []
+
+    summary["customer_dependencies_count"] = len(cust_deps)
+    summary["customer_dependency_count"] = len(cust_deps)
+    summary["client_dependencies"] = len(cust_deps)
+    summary["milestones_count"] = len(milestones)
+    summary["milestone_count"] = len(milestones)
+    summary["commitments_count"] = len(commitments)
+    summary["commitment_count"] = len(commitments)
+    summary["out_of_scope_records"] = len(clean_oos)
+    summary["out_of_scope"] = len(clean_oos)
+    summary["pending_review_count"] = len(clean_pr)
+    summary["pending_review"] = len(clean_pr)
+
+    req_hitl = bool(
+        raw_artifact.get("requires_hitl") or
+        (raw_artifact.get("hitl_conflict", {}).get("has_contradiction") and not raw_artifact.get("hitl_conflict", {}).get("resolution"))
+    )
 
     return {
         "id": raw_artifact.get("id"),
@@ -234,7 +254,9 @@ def to_lean_baseline_ui_dto(raw_artifact: Dict[str, Any], project_id: int = 0) -
         "summary": summary,
         "contract": clean_contract,
         "hitl_conflict": raw_artifact.get("hitl_conflict"),
+        "requires_hitl": req_hitl,
         "project_phases": phases,
+        "work_packages": work_packages,
         "work_items": cleaned_work_items,
         "scope_items": cleaned_work_items,
         "payment_milestones": pm,

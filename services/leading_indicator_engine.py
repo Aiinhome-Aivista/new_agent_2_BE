@@ -948,13 +948,18 @@ class LeadingIndicatorEngine:
     ) -> bool:
         """
         Durable cooldown check.
-        Checks database tracker_items / alerts log table if db_cursor is available,
-        falling back to in-memory cache when db_cursor is None.
+        Checks database `alerts` table and `tracker_items` via AlertService,
+        falling back to in-memory cache when database is unavailable.
         """
+        from services.alert_service import AlertService
+        conn = getattr(db_cursor, "connection", None)
+        if AlertService.is_email_on_cooldown(project_id=project_id, subject=subject, cooldown_hours=cooldown_hours, conn=conn):
+            return True
+
         now = datetime.now(timezone.utc)
         sub_key = subject.strip().lower()
 
-        # 1. Check database if cursor available
+        # 1. Check database tracker_items if cursor available
         if db_cursor:
             try:
                 db_cursor.execute("""
@@ -1239,7 +1244,15 @@ class LeadingIndicatorEngine:
 
                 if not is_on_cooldown:
                     try:
+                        from services.alert_service import AlertService
                         cls._EMAIL_COOLDOWN_CACHE[(project_id, subject.strip().lower())] = now
+                        AlertService.record_alert(
+                            project_id=project_id,
+                            subject=subject,
+                            recipient="stakeholders",
+                            content=alt.get("what", ""),
+                            conn=getattr(db_cursor, "connection", None)
+                        )
                         AlertingAgent.dispatch_alert(
                             project_id=project_id,
                             item_name=subject,

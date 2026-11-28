@@ -122,7 +122,11 @@ class CommitmentMonitoringEngine:
                 p_date = planned_date.date() if isinstance(planned_date, datetime) else planned_date
                 if isinstance(p_date, str):
                     p_date = datetime.strptime(p_date.split(' ')[0], "%Y-%m-%d").date()
-                days_overdue = (reference_date - p_date).days
+                from services.deadline_inference_service import DeadlineInferenceService
+                if reference_date >= p_date:
+                    days_overdue = DeadlineInferenceService.count_working_days(p_date, reference_date)
+                else:
+                    days_overdue = -DeadlineInferenceService.count_working_days(reference_date, p_date)
             except Exception:
                 continue
 

@@ -290,6 +290,14 @@ def _build_parallel_scenarios(
     assessment_weeks = 1.5 if has_assessment else 0.0
     build_weeks_b = max(1.0, round(p1_weeks - assessment_weeks, 1))
 
+    from services.deadline_inference_service import DeadlineInferenceService
+    def _get_item_effort(w):
+        eff = w.get("effort_dev_weeks") or w.get("estimated_effort")
+        if eff is not None and eff != 1.0 and eff > 0:
+            return float(eff)
+        _, est_eff, _ = DeadlineInferenceService.estimate_task_complexity(w)
+        return est_eff
+
     non_build_phases = {"UAT", "USER ACCEPTANCE TESTING", "GO-LIVE", "GO LIVE", "HYPERCARE", "HANDOVER", "ASSESSMENT"}
     leaf_items = [
         w for w in (artifact.get("work_items") or artifact.get("scope_items") or [])
@@ -299,17 +307,17 @@ def _build_parallel_scenarios(
         and str(w.get("phase", "")).strip().upper() not in non_build_phases
     ]
     if leaf_items:
-        from services.deadline_inference_service import DeadlineInferenceService
-        def _get_item_effort(w):
-            eff = w.get("effort_dev_weeks") or w.get("estimated_effort")
-            if eff is not None and eff != 1.0 and eff > 0:
-                return float(eff)
-            _, est_eff, _ = DeadlineInferenceService.estimate_task_complexity(w)
-            return est_eff
         demand_dev_weeks = round(sum(_get_item_effort(w) for w in leaf_items), 1)
     else:
         # Fallback to realistic standard capacity demand before leaf items are computed
         demand_dev_weeks = round(dev_count * build_weeks_b * CAPACITY_UTILISATION, 1)
+
+    # Phase deliverables effort tracked separately (Fix 4)
+    phase_deliv_items = [
+        w for w in (artifact.get("work_items") or artifact.get("scope_items") or [])
+        if w.get("record_category") == "PHASE_DELIVERABLE" or w.get("work_type") == "DELIVERABLE_ARTIFACT"
+    ]
+    phase_deliv_effort = round(sum(_get_item_effort(w) for w in phase_deliv_items), 1) if phase_deliv_items else 0.0
 
     # 3. Milestones extraction
     ms_all = (
@@ -320,7 +328,6 @@ def _build_parallel_scenarios(
     )
     go_live_ms = None
     contract_go_live_date = None
-    from services.deadline_inference_service import DeadlineInferenceService
     for m in ms_all:
         m_name = (m.get("name") or "").lower()
         if any(k in m_name for k in ["go-live", "go live", "acceptance", "uat sign-off"]):
@@ -359,6 +366,7 @@ def _build_parallel_scenarios(
         dev_count=dev_count,
         utilisation=CAPACITY_UTILISATION,
         build_weeks=avail_weeks_a,
+        phase_deliverable_effort_dev_weeks=phase_deliv_effort,
     )
 
     earliest_ms_str = earliest_ms_date.isoformat() if earliest_ms_date else ""
@@ -377,12 +385,15 @@ def _build_parallel_scenarios(
         ],
         "capacity": {
             "demand_dev_weeks": cap_a["demand_dev_weeks"],
+            "phase_deliverable_effort_dev_weeks": phase_deliv_effort,
+            "demand_scope": cap_a.get("demand_scope"),
             "available_dev_weeks": cap_a["available_dev_weeks"],
             "headcount_available": cap_a["headcount_available"],
             "developers_needed": cap_a["developers_needed"],
             "shortfall_dev_weeks": cap_a["shortfall_dev_weeks"],
             "utilisation": cap_a["utilisation"],
             "feasibility": cap_a["feasibility"],
+            "sensitivity": cap_a.get("sensitivity", []),
             "capacity_warning": (
                 f"Compressing {p1_weeks} weeks of build work into {avail_weeks_a} calendar weeks yields "
                 f"{cap_a['available_dev_weeks']} dev-wks capacity vs {cap_a['demand_dev_weeks']} dev-wks demand "
@@ -399,6 +410,7 @@ def _build_parallel_scenarios(
         dev_count=dev_count,
         utilisation=CAPACITY_UTILISATION,
         build_weeks=build_weeks_b,
+        phase_deliverable_effort_dev_weeks=phase_deliv_effort,
     )
     uat_delay_days = (datetime.strptime(derived_build_end, "%Y-%m-%d").date() - earliest_ms_date).days if earliest_ms_date and derived_build_end else 0
     golive_delay_days = 0
@@ -423,12 +435,15 @@ def _build_parallel_scenarios(
         ],
         "capacity": {
             "demand_dev_weeks": cap_b["demand_dev_weeks"],
+            "phase_deliverable_effort_dev_weeks": phase_deliv_effort,
+            "demand_scope": cap_b.get("demand_scope"),
             "available_dev_weeks": cap_b["available_dev_weeks"],
             "headcount_available": cap_b["headcount_available"],
             "developers_needed": cap_b["developers_needed"],
             "shortfall_dev_weeks": cap_b["shortfall_dev_weeks"],
             "utilisation": cap_b["utilisation"],
             "feasibility": cap_b["feasibility"],
+            "sensitivity": cap_b.get("sensitivity", []),
             "capacity_warning": (
                 f"{cap_b['feasibility']}: {dev_count} developers over {build_weeks_b} build weeks provide "
                 f"{cap_b['available_dev_weeks']} dev-wks against {cap_b['demand_dev_weeks']} dev-wks demand "
@@ -449,12 +464,15 @@ def _build_parallel_scenarios(
         "approach": "Acknowledge contradiction and proceed provisionally without altering planning baseline or contract dates. Automated execution alerts flag all deliverables exceeding original milestone dates.",
         "capacity": {
             "demand_dev_weeks": cap_b["demand_dev_weeks"],
+            "phase_deliverable_effort_dev_weeks": phase_deliv_effort,
+            "demand_scope": cap_b.get("demand_scope"),
             "available_dev_weeks": cap_b["available_dev_weeks"],
             "headcount_available": dev_count,
             "developers_needed": cap_b["developers_needed"],
             "shortfall_dev_weeks": cap_b["shortfall_dev_weeks"],
             "utilisation": CAPACITY_UTILISATION,
             "feasibility": "CONDITIONAL",
+            "sensitivity": cap_b.get("sensitivity", []),
             "capacity_warning": f"Execution monitoring active: {dev_count} developers will track against stricter contract dates, generating active alerts for PM intervention.",
         },
         "billing_impact": f"Original contract dates remain active for alerting. Deliverables exceeding {earliest_ms_str} will raise immediate high-priority milestone alerts.",
@@ -499,6 +517,20 @@ def detect(artifact: Dict[str, Any]) -> Dict[str, Any]:
         "explanation": "",
         "recommended_action": "",
     }
+
+    # If resolution was already recorded, preserve it and clear contradiction
+    existing_hc = artifact.get("hitl_conflict") or {}
+    if existing_hc.get("resolution"):
+        result["resolution"] = existing_hc.get("resolution")
+        result["resolved_at"] = existing_hc.get("resolved_at")
+        result["resolved_by"] = existing_hc.get("resolved_by")
+        result["resolution_notes"] = existing_hc.get("resolution_notes")
+        result["planning_assumption"] = existing_hc.get("planning_assumption")
+        result["warning_tag"] = existing_hc.get("warning_tag")
+        result["scenarios"] = existing_hc.get("scenarios") or {}
+        result["has_contradiction"] = False
+        result["explanation"] = f"Timeline contradiction was previously resolved via {existing_hc.get('resolution')}."
+        return result
 
     # ── 1. Contract start date ─────────────────────────────────────────────────
     tl = artifact.get("timeline") or artifact.get("project_timeline") or {}
@@ -756,24 +788,52 @@ def apply_timeline_scenario(
         artifact["scope_items"] = scheduled_wis
 
         warning_tag = "CONTRACT_AMENDMENT_RECOMMENDED"
+        build_end_date = new_phases[0]["end_date"] if len(new_phases) > 0 else ""
         gl_date = new_phases[1]["end_date"] if len(new_phases) > 1 else new_phases[-1]["end_date"]
         ms_name, ms_date = _extract_earliest_billing_milestone(artifact, contract_start=base_start)
-        contract_billing_str = ms_date.isoformat() if ms_date else "contract billing milestone"
-        diff_str = ""
-        if ms_date:
+        
+        # 1. Build comparison: build phase completion vs build milestone
+        if ms_date and build_end_date:
             try:
-                gl_d = datetime.fromisoformat(gl_date).date()
-                diff_days = (gl_d - ms_date).days
-                if diff_days > 0:
-                    diff_str = f" by {diff_days} days"
+                b_end_d = datetime.fromisoformat(build_end_date).date()
+                b_diff = (b_end_d - ms_date).days
+                if b_diff > 0:
+                    active_warnings.append({
+                        "warning_type": "BUILD_MILESTONE_OVERRUN",
+                        "severity": "WARNING",
+                        "message": f"Build completion ({build_end_date}) under stated phase durations exceeds contractual build milestone '{ms_name}' ({ms_date.isoformat()}) by {b_diff} days.",
+                        "derived_build_end": build_end_date,
+                        "contract_build_milestone": ms_date.isoformat(),
+                    })
             except Exception:
                 pass
+
+        # 2. Go-Live comparison: derived go-live vs contract go-live date
+        contract_gl_dt = None
+        for m in (artifact.get("milestones") or []) + (artifact.get("payment_milestones") or []):
+            if any(k in (m.get("name") or "").lower() for k in ["go-live", "go live", "acceptance", "uat sign-off"]):
+                p_dt = _parse_date(m.get("planned_date") or m.get("date"))
+                if p_dt and p_dt > base_start:
+                    contract_gl_dt = p_dt
+                    break
+
+        gl_diff_str = ""
+        if contract_gl_dt and gl_date:
+            try:
+                gl_d = datetime.fromisoformat(gl_date).date()
+                gl_diff = (gl_d - contract_gl_dt).days
+                if gl_diff > 0:
+                    gl_diff_str = f" by {gl_diff} days"
+            except Exception:
+                pass
+        
+        contract_gl_str = contract_gl_dt.isoformat() if contract_gl_dt else (ms_date.isoformat() if ms_date else "contract schedule")
         active_warnings.append({
             "warning_type": warning_tag,
             "severity": "WARNING",
-            "message": f"Contract amendment recommended: Go-Live is scheduled for {gl_date} under stated phase durations, exceeding contractual billing milestone ({contract_billing_str}){diff_str}. Billing records remain immutable.",
+            "message": f"Contract amendment recommended: Go-Live is scheduled for {gl_date} under stated phase durations, exceeding contractual date ({contract_gl_str}){gl_diff_str}. Billing records remain immutable.",
             "derived_go_live": gl_date,
-            "contract_billing_date": contract_billing_str,
+            "contract_billing_date": contract_gl_str,
         })
         hc["warning_tag"] = warning_tag
         hc["planning_assumption"] = "Contract amendment recommended; contract billing terms unchanged."
@@ -861,6 +921,7 @@ def apply_timeline_scenario(
 
     artifact["schedule_warnings"] = active_warnings
     artifact["hitl_conflict"] = hc
+    artifact["requires_hitl"] = False
 
     # Store planning assumption in artifact assumptions
     assumptions = artifact.get("assumptions_and_configuration") or artifact.get("assumptions") or []

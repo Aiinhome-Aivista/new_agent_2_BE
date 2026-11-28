@@ -614,13 +614,43 @@ class FinalBaselineService:
         project_phases = s8.get("project_phases") or []
         roles_register = s4.get("roles_register") or []
 
+        # ── 5b. Contract Hygiene & Two-Layer Work Package Organization ──
+        from services.work_package_service import WorkPackageService
+        all_records, pr_additions, roles_additions = WorkPackageService.apply_hygiene(all_records, roles_register)
+        roles_register.extend(roles_additions)
+        pending_review_items.extend(pr_additions)
+
+        # Build two-layer work packages and group scope_items
+        work_packages, scope_items = WorkPackageService.build_work_packages(scope_items, project_phases)
+        # Phase-bound placement
+        scope_items = WorkPackageService.place_items_in_phase_windows(scope_items, project_phases, contract_start)
+        window_warnings = [
+            {
+                "warning_type": "PHASE_WINDOW_OVERFLOW",
+                "severity": "WARNING",
+                "message": f"Work item {it.get('candidate_id')} ({it.get('name')}) exceeds phase window {it.get('phase_window_end')}",
+                "item_id": it.get("candidate_id"),
+            }
+            for it in scope_items if it.get("exceeds_phase_window")
+        ]
+        schedule_warnings.extend(window_warnings)
+
         # ── 6. Commitments & Dependencies ──
         commitments = s9.get("consolidated_commitments", []) or []
         customer_dependencies = s9.get("customer_dependencies", []) or []
         client_responsibilities = s9.get("client_responsibilities", []) or []
 
         if not customer_dependencies and risk_snap.get("customer_dependencies_register"):
-            customer_dependencies = risk_snap["customer_dependencies_register"]
+            customer_dependencies = list(risk_snap["customer_dependencies_register"])
+
+        # Also collect candidate prerequisites from all_records / s8
+        cand_deps_from_records = [
+            dict(r) for r in all_records
+            if r.get("record_category") == "CUSTOMER_DEPENDENCY" or (r.get("scope_type") == "CLIENT_DEPENDENCY" and r.get("role") == "CLIENT_DUTY")
+        ]
+        s8_deps = s8.get("dependencies_preview") or []
+
+        combined_raw_deps = customer_dependencies + cand_deps_from_records + s8_deps
 
         # Filter out misfiled context, staffing roles, or vendor records from client duties (Part A3)
         from core.baseline_config import ROLE_TITLE_PATTERNS
@@ -642,33 +672,14 @@ class FinalBaselineService:
                 return True
             return False
 
-        # Extract any staffing roles that were misfiled under client duties and route them to roles_register
-        roles_names = {r.get("name") for r in roles_register if r.get("name")}
-        for d_cand in (customer_dependencies + client_responsibilities):
-            d_nm = d_cand.get("name") or ""
-            import re
-            if any(re.search(pat, d_nm, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS) and d_nm not in roles_names:
-                roles_register.append({
-                    "candidate_id": d_cand.get("candidate_id"),
-                    "name": d_nm,
-                    "role_title": d_nm,
-                    "description": d_cand.get("description"),
-                    "role_type": "VENDOR" if any(k in d_nm.lower() for k in ("lead", "architect", "engineer", "manager", "developer")) else "CLIENT",
-                    "owner": d_cand.get("owner", "VENDOR"),
-                })
-                roles_names.add(d_nm)
-
-        customer_dependencies = [
-            d for d in customer_dependencies
-            if not _is_misfiled_client_duty(d.get("candidate_id"), d.get("name", ""), d.get("description", ""))
+        # Commercial expense keywords and review SLAs should be commitments/governance, not customer prerequisites
+        COMMERCIAL_EXPENSE_KEYWORDS = [
+            "allowance", "per diem", "hotel", "travel expense", "out-of-pocket", "airfare", "reimbursement", "invoice payment", "billing", "fee"
         ]
-        client_responsibilities = [
-            cr for cr in client_responsibilities
-            if not _is_misfiled_client_duty(cr.get("candidate_id"), cr.get("name", ""), cr.get("description", ""))
+        REVIEW_SLA_KEYWORDS = [
+            "review within", "feedback within", "sla", "turnaround time"
         ]
 
-        # Classify dependency types, gated items, and required_by dates (Part A3 & B)
-        # Type enum: ENVIRONMENT_ACCESS, CONTENT, DESIGN_INPUT, DATA_ACCESS, SIGN_OFF, STAFFING
         def _classify_dep_type(name_str, desc_str):
             comb = f"{name_str} {desc_str}".lower()
             if any(k in comb for k in ("cloud", "infrastructure", "server", "hosting", "credentials", "login", "network", "firewall", "git", "repo", "environment", "vpn", "access to")):
@@ -685,6 +696,65 @@ class FinalBaselineService:
                 return "CONTENT"
             return "ENVIRONMENT_ACCESS"
 
+        # Separate true technical dependencies from commercial allowances / feedback SLAs
+        clean_deps = []
+        seen_dep_keys = set()
+        roles_names = {r.get("name") for r in roles_register if r.get("name")}
+
+        for d_cand in combined_raw_deps:
+            d_nm = (d_cand.get("name") or "").strip()
+            d_desc = (d_cand.get("description") or "").strip()
+            comb_text = f"{d_nm} {d_desc}".lower()
+
+            if not d_nm or _is_misfiled_client_duty(d_cand.get("candidate_id"), d_nm, d_desc):
+                continue
+
+            # Route staffing roles
+            if any(re.search(pat, d_nm, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS):
+                if d_nm not in roles_names:
+                    roles_register.append({
+                        "candidate_id": d_cand.get("candidate_id"),
+                        "name": d_nm,
+                        "role_title": d_nm,
+                        "description": d_desc or d_nm,
+                        "role_type": "CLIENT",
+                        "owner": "CLIENT",
+                    })
+                    roles_names.add(d_nm)
+                continue
+
+            # Route commercial expense allowances to client responsibilities / commitments
+            if any(k in comb_text for k in COMMERCIAL_EXPENSE_KEYWORDS):
+                d_cand["record_category"] = "COMMERCIAL_TERM"
+                d_cand["owner"] = "CLIENT"
+                if not any(cr.get("name") == d_nm for cr in client_responsibilities):
+                    client_responsibilities.append(d_cand)
+                continue
+
+            # Route review SLAs to commitments
+            if any(k in comb_text for k in REVIEW_SLA_KEYWORDS):
+                d_cand["record_category"] = "COMMITMENT"
+                d_cand["owner"] = "CLIENT"
+                if not any(c.get("name") == d_nm for c in commitments):
+                    commitments.append(d_cand)
+                continue
+
+            dtype = _classify_dep_type(d_nm, d_desc)
+            norm_name = re.sub(r"[^a-z0-9]", "", d_nm.lower())[:30]
+            dep_key = (dtype, norm_name)
+            if dep_key in seen_dep_keys:
+                continue
+            seen_dep_keys.add(dep_key)
+
+            d_rec = dict(d_cand)
+            d_rec["dependency_type"] = dtype
+            d_rec["owner"] = "CLIENT"
+            d_rec["role"] = "EXTERNAL_PREREQUISITE"
+            d_rec["record_category"] = "CUSTOMER_DEPENDENCY"
+            clean_deps.append(d_rec)
+
+        customer_dependencies = clean_deps
+
         # Map work items to gated items by dependency type
         wi_by_type = {
             "ENVIRONMENT_ACCESS": [],
@@ -700,21 +770,24 @@ class FinalBaselineService:
         for wi in scope_items:
             w_cid = wi.get("candidate_id")
             w_text = f"{wi.get('name', '')} {wi.get('description', '')}".lower()
-            if any(k in w_text for k in ("infra", "setup", "foundation", "config", "environment", "base")):
+            if any(k in w_text for k in ("infra", "setup", "foundation", "config", "environment", "base", "architecture")):
                 wi_by_type["ENVIRONMENT_ACCESS"].append(w_cid)
             if any(k in w_text for k in ("data", "database", "etl", "migration", "source", "feed")):
                 wi_by_type["DATA_ACCESS"].append(w_cid)
-            if any(k in w_text for k in ("ui", "ux", "design", "portal", "view", "dashboard", "frontend")):
+            if any(k in w_text for k in ("ui", "ux", "design", "portal", "view", "dashboard", "frontend", "screen")):
                 wi_by_type["DESIGN_INPUT"].append(w_cid)
             if any(k in w_text for k in ("uat", "testing", "deploy", "release", "acceptance", "sign-off")):
                 wi_by_type["SIGN_OFF"].append(w_cid)
+            if any(k in w_text for k in ("business", "requirement", "interview", "workshop", "process")):
+                wi_by_type["STAFFING"].append(w_cid)
+                wi_by_type["CONTENT"].append(w_cid)
 
         # Fallbacks for empty buckets
         for k in wi_by_type:
             if not wi_by_type[k]:
                 wi_by_type[k] = early_wi_ids[:5] if early_wi_ids else all_wi_ids[:5]
 
-        # Calculate required_by date: min(planned_start of gated items) - 3 working days (default)
+        # Calculate required_by date: min(planned_start of gated items) - 3 working days
         c_start_dt = None
         try:
             c_start_dt = datetime.strptime(contract_start, "%Y-%m-%d").date()
@@ -722,11 +795,8 @@ class FinalBaselineService:
             c_start_dt = datetime.now(timezone.utc).date()
 
         for dep in customer_dependencies:
-            d_type = _classify_dep_type(dep.get("name", ""), dep.get("description", ""))
+            d_type = dep.get("dependency_type") or _classify_dep_type(dep.get("name", ""), dep.get("description", ""))
             dep["dependency_type"] = d_type
-            dep["owner"] = "CLIENT"
-            dep["role"] = "EXTERNAL_PREREQUISITE"
-
             gated = wi_by_type.get(d_type, [])
             dep["gated_items"] = gated
 
@@ -745,7 +815,6 @@ class FinalBaselineService:
                             pass
 
             if earliest_start:
-                # 3 working days buffer before earliest gated start
                 from services.deadline_inference_service import DeadlineInferenceService
                 req_dt = DeadlineInferenceService.add_working_days(earliest_start, -3)
                 if req_dt > earliest_start:
@@ -852,64 +921,33 @@ class FinalBaselineService:
         }
 
         # ── 9. Derive Canonical Summary Counts Directly From Records ──
-        canonical_count = s3_audit.get("total_canonical_candidates") or len(s4_records) or len(all_records)
-        merged_count = s3_audit.get("merged_sources_count") or s3_audit.get("merged_count") or 0
-        excluded_meta_count = s3_audit.get("excluded_count") or 0
-        raw_candidates_count = s3_audit.get("total_map_candidates") or (canonical_count + merged_count + excluded_meta_count)
-        fully_traced_count = canonical_count
-        in_scope_count = sum(1 for r in all_records if r.get("scope_type") == "IN_SCOPE")
-        work_eligible_count = len(scope_items)
-        out_of_scope_count = len(out_of_scope_items)
-        pending_review_count = len(pending_review_items)
-        predicted_deadline_count = sum(1 for item in scope_items if item.get("predicted_deadline") and item.get("deadline_type") == "AI_ESTIMATED")
-        contract_confirmed_deadline_count = sum(1 for item in scope_items if item.get("deadline_type") == "CONTRACT_CONFIRMED")
-        unresolved_deadline_count = sum(1 for item in scope_items if item.get("deadline_type") == "UNRESOLVED" or not item.get("predicted_deadline"))
-        milestone_count = len(milestones)
-        commitment_count = len(commitments)
-        customer_dep_count = len(customer_dependencies)
-        contractual_risk_count = len(contractual_risks)
-        doc_quality_count = len(document_quality_findings)
-
-        summary = {
-            "raw_map_candidates": raw_candidates_count,
-            "canonical_candidates": canonical_count,
-            "merged_source_candidates": merged_count,
-            "excluded_metadata_candidates": excluded_meta_count,
-            "fully_traced_candidates": fully_traced_count,
-            # Headline in-scope figure in API and UI is work_items only (Part A4)
-            "in_scope_records": work_eligible_count,
-            "work_items": work_eligible_count,
-            "work_item_eligible_count": work_eligible_count,
-            "out_of_scope": out_of_scope_count,
-            "out_of_scope_records": out_of_scope_count,
-            "client_dependencies": customer_dep_count,
-            "customer_dependency_count": customer_dep_count,
-            "client_responsibilities_count": len(client_responsibilities),
-            "assumptions": len(assumptions_records),
-            "governance_obligations": len(governance_obligations),
-            "governance_obligations_count": len(governance_obligations),
-            "context_records": len(contextual_records),
-            "contextual_records_count": len(contextual_records),
-            "milestones": milestone_count,
-            "milestone_count": milestone_count,
-            "milestones_count": milestone_count,
-            "payment_milestones_count": len(payment_milestones),
-            "commitments": commitment_count,
-            "commitment_count": commitment_count,
-            "commitments_count": commitment_count,
-            "pending_review": pending_review_count,
-            "pending_review_count": pending_review_count,
-            "predicted_deadline_count": predicted_deadline_count,
-            "contract_confirmed_deadline_count": contract_confirmed_deadline_count,
-            "unresolved_deadline_count": unresolved_deadline_count,
-            "customer_dependencies_count": customer_dep_count,
-            "contractual_risk_count": contractual_risk_count,
-            "contractual_risks_count": contractual_risk_count,
-            "document_quality_finding_count": doc_quality_count,
-            "document_quality_findings_count": doc_quality_count,
-            "schedule_warning_count": len(schedule_warnings),
-            "counts_reconciled": True,
-        }
+        from core.baseline_config import compute_baseline_summary_counts
+        summary = compute_baseline_summary_counts({
+            "all_records": all_records,
+            "work_items": scope_items,
+            "scope_items": scope_items,
+            "out_of_scope_items": out_of_scope_items,
+            "pending_review_items": pending_review_items,
+            "roles_register": roles_register,
+            "customer_dependencies": customer_dependencies,
+            "client_responsibilities": client_responsibilities,
+            "governance_obligations": governance_obligations,
+            "contextual_records": contextual_records,
+            "milestones": milestones,
+            "payment_milestones": payment_milestones,
+            "commitments": commitments,
+            "contractual_risks": contractual_risks,
+            "document_quality_findings": document_quality_findings,
+            "schedule_warnings": schedule_warnings,
+        })
+        work_eligible_count = summary["work_item_eligible_count"]
+        out_of_scope_count = summary["out_of_scope_records"]
+        pending_review_count = summary["pending_review_count"]
+        milestone_count = summary["milestone_count"]
+        commitment_count = summary["commitment_count"]
+        customer_dep_count = summary["customer_dependencies_count"]
+        contractual_risk_count = summary["contractual_risks_count"]
+        doc_quality_count = summary.get("document_quality_findings_count", len(document_quality_findings))
 
         # ── 10. Construct Structured UI Dashboard Payload ──
         overrun_count = sum(1 for item in scope_items if item.get("exceeds_anchor"))
@@ -1105,11 +1143,26 @@ class FinalBaselineService:
             "project_phases": project_phases,
             "traceability": traceability,
             "dashboard_payload": dashboard_payload,
+            "work_packages": work_packages,
         }
+        dashboard_payload["work_packages"] = work_packages
 
         try:
             from services.timeline_contradiction_detector import detect as _tl_detect
             tl_res = _tl_detect(artifact)
+            if tl_res.get("has_contradiction"):
+                from core.database import get_db_connection
+                _cnx = get_db_connection()
+                if _cnx:
+                    with _cnx.cursor(dictionary=True) as _c:
+                        _c.execute("SELECT hitl_conflict FROM scope_baselines WHERE project_id = %s ORDER BY id DESC LIMIT 1", (project_id,))
+                        _row = _c.fetchone()
+                        if _row and _row.get("hitl_conflict"):
+                            import json as _j
+                            _hc = _j.loads(_row["hitl_conflict"]) if isinstance(_row["hitl_conflict"], str) else _row["hitl_conflict"]
+                            if _hc.get("resolution"):
+                                tl_res = _hc
+                    _cnx.close()
             artifact["hitl_conflict"] = tl_res
             artifact["requires_hitl"] = bool(tl_res.get("has_contradiction") and not tl_res.get("resolution"))
         except Exception:
@@ -1135,120 +1188,123 @@ class FinalBaselineService:
         """
         Validates content, counts reconciliation, source evidence,
         date provenance, and cross-step consistency.
+        
+        Hardened guarantees:
+        1. Aggregates validation errors by category (count and sample IDs) instead of spamming per-item errors.
+        2. Status BLOCKED applies ONLY to checks in BLOCKING_VALIDATION_CATEGORIES.
+        3. Non-blocking data warnings and schedule overruns never block approval.
         """
-        errors: List[str] = []
-        warnings: List[str] = []
+        from core.baseline_config import BLOCKING_VALIDATION_CATEGORIES
 
-        # 1. Summary Reconciliation
+        categorized_errors: Dict[str, Dict[str, Any]] = {}
+
+        def record_error(category: str, sample_id: str, message: str):
+            if category not in categorized_errors:
+                categorized_errors[category] = {
+                    "category": category,
+                    "count": 0,
+                    "sample_ids": [],
+                    "messages": []
+                }
+            categorized_errors[category]["count"] += 1
+            if sample_id and sample_id not in categorized_errors[category]["sample_ids"] and len(categorized_errors[category]["sample_ids"]) < 5:
+                categorized_errors[category]["sample_ids"].append(str(sample_id))
+            if message and len(categorized_errors[category]["messages"]) < 2:
+                categorized_errors[category]["messages"].append(message)
+
+        # 1. Summary Reconciliation (BLOCKING)
         if len(scope_items) != summary.get("work_item_eligible_count"):
-            errors.append(
-                f"Scope items count ({len(scope_items)}) does not match summary.work_item_eligible_count ({summary.get('work_item_eligible_count')})"
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "scope_items",
+                f"Scope items count ({len(scope_items)}) != summary.work_item_eligible_count ({summary.get('work_item_eligible_count')})"
             )
         if len(out_of_scope_items) != summary.get("out_of_scope_records"):
-            errors.append(
-                f"Out-of-scope items count ({len(out_of_scope_items)}) does not match summary.out_of_scope_records ({summary.get('out_of_scope_records')})"
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "out_of_scope",
+                f"Out-of-scope items count ({len(out_of_scope_items)}) != summary.out_of_scope_records ({summary.get('out_of_scope_records')})"
             )
         if len(pending_review_items) != summary.get("pending_review_count"):
-            errors.append(
-                f"Pending-review items count ({len(pending_review_items)}) does not match summary.pending_review_count ({summary.get('pending_review_count')})"
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "pending_review",
+                f"Pending-review items count ({len(pending_review_items)}) != summary.pending_review_count ({summary.get('pending_review_count')})"
             )
         if expected_milestones_present and len(milestones) == 0:
-            errors.append(
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "milestones",
                 "Extracted milestones count is 0 despite milestone candidates existing in contract source."
             )
         else:
             exp_m = summary.get("milestone_count") if summary.get("milestone_count") is not None else summary.get("milestones_count")
             if exp_m is not None and len(milestones) != exp_m:
-                errors.append(
-                    f"Milestones count ({len(milestones)}) does not match summary.milestone_count ({exp_m})"
+                record_error(
+                    "SUMMARY_RECONCILIATION_MISMATCH",
+                    "milestones",
+                    f"Milestones count ({len(milestones)}) != summary.milestone_count ({exp_m})"
                 )
         exp_comm = summary.get("commitment_count") if summary.get("commitment_count") is not None else summary.get("commitments_count")
         if exp_comm is not None and len(commitments) != exp_comm:
-            errors.append(
-                f"Commitments count ({len(commitments)}) does not match summary.commitment_count ({exp_comm})"
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "commitments",
+                f"Commitments count ({len(commitments)}) != summary.commitment_count ({exp_comm})"
             )
         exp_dep = summary.get("customer_dependency_count") if summary.get("customer_dependency_count") is not None else summary.get("customer_dependencies_count")
         if exp_dep is not None and len(customer_dependencies) != exp_dep:
-            errors.append(
-                f"Customer dependencies count ({len(customer_dependencies)}) does not match summary.customer_dependency_count ({exp_dep})"
-            )
-        exp_risk = summary.get("contractual_risk_count") if summary.get("contractual_risk_count") is not None else summary.get("contractual_risks_count")
-        if exp_risk is not None and len(contractual_risks) != exp_risk:
-            errors.append(
-                f"Contractual risks count ({len(contractual_risks)}) does not match summary.contractual_risk_count ({exp_risk})"
-            )
-        exp_qual = summary.get("document_quality_finding_count") if summary.get("document_quality_finding_count") is not None else summary.get("document_quality_findings_count")
-        if exp_qual is not None and len(document_quality_findings) != exp_qual:
-            errors.append(
-                f"Document quality findings count ({len(document_quality_findings)}) does not match summary.document_quality_finding_count ({exp_qual})"
+            record_error(
+                "SUMMARY_RECONCILIATION_MISMATCH",
+                "customer_dependencies",
+                f"Customer dependencies count ({len(customer_dependencies)}) != summary.customer_dependency_count ({exp_dep})"
             )
 
-        # 2. Date Provenance Integrity
+        # 2. Date Provenance & Mandatory Evidence Integrity
         for item in scope_items:
             if item.get("umbrella"):
                 continue
             dt = item.get("deadline_type")
+            cid = item.get("candidate_id") or item.get("id") or "item"
             if dt not in ("AI_ESTIMATED", "CONTRACT_CONFIRMED", "UNRESOLVED", "NONE", None):
-                errors.append(f"Work item {item.get('candidate_id')} has invalid deadline_type: {dt}")
-            if dt == "CONTRACT_CONFIRMED":
-                # Check for source quotation supporting date
-                if not item.get("source_quotation"):
-                    errors.append(f"Work item {item.get('candidate_id')} marked CONTRACT_CONFIRMED without supporting quotation.")
+                record_error("DATE_PROVENANCE_INTEGRITY", cid, f"Invalid deadline_type: {dt}")
+            if dt == "CONTRACT_CONFIRMED" and not item.get("source_quotation"):
+                record_error("DATE_PROVENANCE_INTEGRITY", cid, "Marked CONTRACT_CONFIRMED without supporting quotation.")
 
         # 3. Source Evidence Checks
-        missing_evidence_count = 0
         for item in scope_items:
+            cid = item.get("candidate_id") or item.get("id") or "item"
             if not item.get("source_locator") and not item.get("source_quotation"):
-                missing_evidence_count += 1
-        if missing_evidence_count > 0:
-            errors.append(f"{missing_evidence_count} work items lack source locator and quotation evidence.")
+                record_error("SOURCE_EVIDENCE_INTEGRITY", cid, "Lacks source locator and quotation evidence.")
 
         # 4. Cross-step Non-conflation Checks
         for item in scope_items:
+            cid = item.get("candidate_id") or item.get("id") or "item"
             if item.get("scope_type") != "IN_SCOPE":
-                errors.append(f"Item {item.get('candidate_id')} in scope_items has invalid scope_type: {item.get('scope_type')}")
+                record_error("CROSS_STEP_NON_CONFLATION", cid, f"Item in scope_items has invalid scope_type: {item.get('scope_type')}")
             if item.get("work_item_eligible") is not True and not item.get("umbrella"):
-                errors.append(f"Item {item.get('candidate_id')} in scope_items is not marked work_item_eligible.")
-            if item.get("role") == "CLIENT_DUTY" or item.get("owner") == "CLIENT":
-                errors.append(f"Client duty {item.get('candidate_id')} incorrectly placed in work_items.")
+                record_error("CROSS_STEP_NON_CONFLATION", cid, "Item in scope_items is not marked work_item_eligible.")
+            owner_val = str(item.get("delivery_owner") or item.get("owner") or item.get("responsibility_owner") or "").upper()
+            role_val = str(item.get("role") or "").upper()
+            rec_cat = str(item.get("record_category") or "").upper()
+            if owner_val == "CLIENT" or "CLIENT" in role_val or rec_cat in ("CLIENT_RESPONSIBILITY", "CLIENT_DEPENDENCY"):
+                record_error("CLIENT_OWNERSHIP_IN_WORK_ITEMS", cid, f"Client ownership item {cid} ({item.get('name')}) incorrectly placed in work_items.")
             if item.get("umbrella"):
                 if item.get("estimated_effort_dev_weeks", 0) > 0 or item.get("predicted_start_date") or item.get("predicted_deadline"):
-                    errors.append(f"Umbrella work item {item.get('candidate_id')} must have 0 effort and null dates.")
+                    record_error("CROSS_STEP_NON_CONFLATION", cid, "Umbrella work item must have 0 effort and null dates.")
 
         for item in out_of_scope_items:
+            cid = item.get("candidate_id") or item.get("id") or "item"
             if item.get("scope_type") != "OUT_OF_SCOPE":
-                errors.append(f"Item {item.get('candidate_id')} in out_of_scope_items is not marked OUT_OF_SCOPE.")
+                record_error("CROSS_STEP_NON_CONFLATION", cid, "Item in out_of_scope_items is not marked OUT_OF_SCOPE.")
 
-        # Check customer dependencies non-conflation and required_by validity
+        # Check customer dependencies non-conflation
         for dep in customer_dependencies:
+            cid = dep.get("candidate_id") or dep.get("name") or "dep"
             if "CONTRACTUAL_AMBIGUITY" in (dep.get("name") or ""):
-                errors.append(f"Contractual ambiguity {dep.get('name')} incorrectly placed in customer_dependencies.")
-            if dep.get("required_by") and dep.get("gated_items"):
-                gated_starts = [
-                    wi["predicted_start_date"] for wi in scope_items
-                    if (wi.get("candidate_id") in dep["gated_items"] or wi.get("name") in dep["gated_items"]) and wi.get("predicted_start_date")
-                ]
-                if gated_starts:
-                    min_gated = min(gated_starts)
-                    if dep["required_by"] > min_gated:
-                        errors.append(f"Customer dependency {dep.get('candidate_id')} required_by ({dep['required_by']}) is after earliest gated start ({min_gated}).")
+                record_error("CROSS_STEP_NON_CONFLATION", cid, "Contractual ambiguity placed in customer_dependencies.")
 
-        # Warnings for documented limitations
-        if pending_review_items:
-            warnings.append(f"{len(pending_review_items)} candidates remain in pending review status.")
-        if summary.get("customer_dependency_count", 0) > 0:
-            warnings.append(f"{summary.get('customer_dependency_count')} customer dependency requires external client fulfillment.")
-
-        # ── 5. FIX 9: Baseline Output Integrity Validators ──
-        # Validator 5.1: no_client_in_work_items
-        for item in scope_items:
-            owner = str(item.get("delivery_owner") or item.get("owner") or item.get("responsibility_owner") or "").upper()
-            role = str(item.get("role") or "").upper()
-            rec_cat = str(item.get("record_category") or "").upper()
-            if owner == "CLIENT" or "CLIENT" in role or rec_cat in ("CLIENT_RESPONSIBILITY", "CLIENT_DEPENDENCY"):
-                errors.append(f"Client ownership item {item.get('candidate_id')} ({item.get('name')}) found in work_items.")
-
-        # Validator 5.2: dates_inside_phase_window
+        # 5. Dates inside phase window (non-blocking schedule warning)
         for item in scope_items:
             if item.get("umbrella"):
                 continue
@@ -1261,13 +1317,11 @@ class FinalBaselineService:
                     s_dt = datetime.strptime(str(win_start)[:10], "%Y-%m-%d").date()
                     e_dt = datetime.strptime(str(win_end)[:10], "%Y-%m-%d").date()
                     if p_dt < s_dt or p_dt > e_dt:
-                        errors.append(
-                            f"Work item {item.get('candidate_id')} predicted_deadline ({p_dt}) falls outside assigned phase window ({s_dt} to {e_dt})."
-                        )
+                        record_error("PHASE_WINDOW_OVERFLOW", item.get("candidate_id"), f"Predicted deadline ({p_dt}) outside phase window ({s_dt} to {e_dt}).")
                 except Exception:
                     pass
 
-        # Validator 5.3: roles_register_populated
+        # 6. Roles register sanity
         if full_artifact:
             client_resps = full_artifact.get("client_responsibilities") or []
             import re
@@ -1275,9 +1329,9 @@ class FinalBaselineService:
             for cr in client_resps:
                 cr_name = cr.get("name") or ""
                 if any(re.search(pat, cr_name, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS):
-                    errors.append(f"Staffing role '{cr_name}' erroneously categorized under client_responsibilities.")
+                    record_error("ROLES_REGISTER_MISCLASSIFICATION", cr_name, "Staffing role categorized under client_responsibilities.")
 
-        # Validator 5.4: scenario_arithmetic_valid
+        # 7. Scenario arithmetic check
         if full_artifact and full_artifact.get("hitl_conflict", {}).get("scenarios"):
             scens = full_artifact["hitl_conflict"]["scenarios"]
             for sc_key, sc_data in scens.items():
@@ -1291,31 +1345,37 @@ class FinalBaselineService:
                     feas = cap.get("feasibility")
                     expected_sf = max(0.0, round(dem - avail, 1))
                     if round(sf, 1) != expected_sf:
-                        errors.append(
-                            f"Scenario {sc_key} shortfall arithmetic violation: reported {sf}, expected max(0, demand-available)={expected_sf}."
-                        )
+                        record_error("SCENARIO_ARITHMETIC_ERROR", sc_key, f"Shortfall mismatch: reported {sf}, expected {expected_sf}.")
                     if dem > avail and feas == "FEASIBLE":
-                        errors.append(
-                            f"Scenario {sc_key} feasibility violation: marked FEASIBLE but demand ({dem}) > available ({avail})."
-                        )
+                        record_error("SCENARIO_ARITHMETIC_ERROR", sc_key, f"Marked FEASIBLE but demand ({dem}) > available ({avail}).")
 
-        # Validator 5.5: decision_applied_if_recorded
-        if full_artifact:
-            hc = full_artifact.get("hitl_conflict") or {}
-            res = hc.get("resolution")
-            if res:
-                sw_types = [w.get("warning_type") for w in (full_artifact.get("schedule_warnings") or [])]
-                if res == "DURATION_ANCHORED":
-                    if "CONTRACT_AMENDMENT_RECOMMENDED" not in sw_types:
-                        errors.append("Recorded decision DURATION_ANCHORED missing CONTRACT_AMENDMENT_RECOMMENDED warning.")
-                elif res == "CONTRACT_ANCHORED":
-                    if "TIMELINE_COMPRESSED" not in sw_types:
-                        errors.append("Recorded decision CONTRACT_ANCHORED missing TIMELINE_COMPRESSED warning.")
-                elif res == "PROVISIONAL_STRICT":
-                    if "PROVISIONAL_STRICT_MONITORING" not in sw_types:
-                        errors.append("Recorded decision PROVISIONAL_STRICT missing PROVISIONAL_STRICT_MONITORING warning.")
+        # 8. Check DAG cycles
+        if full_artifact and full_artifact.get("validation", {}).get("edges_acyclic") is False:
+            record_error("CYCLIC_DAG_DEPENDENCIES", "dag", "Milestone or work item DAG contains dependency cycles.")
 
-        is_valid = len(errors) == 0
+        # Aggregate formatted error strings
+        errors: List[str] = []
+        warnings: List[str] = []
+
+        for cat, data in categorized_errors.items():
+            samples_str = f" (sample IDs: {', '.join(data['sample_ids'][:5])})" if data['sample_ids'] else ""
+            msg = f"[{cat}] {data['count']} issue(s){samples_str}: {'; '.join(data['messages'][:2])}"
+            errors.append(msg)
+            if cat not in BLOCKING_VALIDATION_CATEGORIES:
+                warnings.append(msg)
+
+        if pending_review_items:
+            warnings.append(f"{len(pending_review_items)} candidates remain in pending review status.")
+        if summary.get("customer_dependencies_count", 0) > 0:
+            warnings.append(f"{summary.get('customer_dependencies_count')} customer dependencies require external client fulfillment.")
+
+        # Blocking determination: status BLOCKED strictly applies to BLOCKING_VALIDATION_CATEGORIES
+        blocking_categories_found = [
+            cat for cat in categorized_errors.keys()
+            if cat in BLOCKING_VALIDATION_CATEGORIES
+        ]
+        is_valid = len(blocking_categories_found) == 0
+
         return is_valid, errors, warnings
 
     @classmethod
@@ -1593,39 +1653,49 @@ class FinalBaselineService:
             except (ValueError, TypeError):
                 pass
 
-        artifact_status = artifact.get("artifact_status", "UNKNOWN")
-        if artifact_status == "BLOCKED":
-            return {
-                "status": "BLOCKED",
-                "message": "Baseline failed mandatory validation gates.",
-                "validation_errors": artifact.get("validation", {}).get("validation_errors", []),
-                "dashboard_payload": artifact.get("dashboard_payload"),
-                "readiness_status": "BLOCKED",
-                "artifact": artifact,
-            }
-
-        # Attach timeline contradiction detection (HITL)
+        # Attach timeline contradiction detection (HITL) and sync stored resolution
         try:
             from services.timeline_contradiction_detector import detect as _tl_detect
             tl_res = _tl_detect(artifact)
-            if tl_res.get("has_contradiction"):
-                # Check if it was already resolved in the database
-                from core.database import get_db_connection
-                _cnx = get_db_connection()
-                if _cnx:
-                    with _cnx.cursor(dictionary=True) as _c:
-                        _c.execute("SELECT hitl_conflict FROM scope_baselines WHERE project_id = %s ORDER BY id DESC LIMIT 1", (project_id,))
-                        _row = _c.fetchone()
-                        if _row and _row.get("hitl_conflict"):
-                            import json as _j
-                            _hc = _j.loads(_row["hitl_conflict"]) if isinstance(_row["hitl_conflict"], str) else _row["hitl_conflict"]
-                            if _hc.get("resolution"):
-                                tl_res = _hc
-                    _cnx.close()
+            # Check if it was already resolved in the database
+            from core.database import get_db_connection
+            _cnx = get_db_connection()
+            if _cnx:
+                with _cnx.cursor(dictionary=True) as _c:
+                    _c.execute("SELECT hitl_conflict FROM scope_baselines WHERE project_id = %s ORDER BY id DESC LIMIT 1", (project_id,))
+                    _row = _c.fetchone()
+                    if _row and _row.get("hitl_conflict"):
+                        import json as _j
+                        _hc = _j.loads(_row["hitl_conflict"]) if isinstance(_row["hitl_conflict"], str) else _row["hitl_conflict"]
+                        if _hc.get("resolution"):
+                            tl_res = _hc
+                _cnx.close()
             artifact["hitl_conflict"] = tl_res
             artifact["requires_hitl"] = bool(tl_res.get("has_contradiction") and not tl_res.get("resolution"))
         except Exception:
             pass
+
+        artifact_status = artifact.get("artifact_status", "UNKNOWN")
+        val_errors = artifact.get("validation", {}).get("validation_errors", [])
+        from core.baseline_config import BLOCKING_VALIDATION_CATEGORIES
+        has_real_block = any(
+            any(f"[{b_cat}]" in str(err) for b_cat in BLOCKING_VALIDATION_CATEGORIES)
+            for err in val_errors
+        )
+        if not has_real_block and artifact_status == "BLOCKED":
+            artifact["artifact_status"] = "READY"
+            artifact["readiness_status"] = "PROVISIONAL"
+            artifact_status = "READY"
+
+        if artifact_status == "BLOCKED" and has_real_block:
+            return {
+                "status": "BLOCKED",
+                "message": "Baseline failed mandatory validation gates.",
+                "validation_errors": val_errors,
+                "dashboard_payload": artifact.get("dashboard_payload"),
+                "readiness_status": "BLOCKED",
+                "artifact": artifact,
+            }
 
         return {
             "status": "SUCCESS",

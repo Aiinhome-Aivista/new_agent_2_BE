@@ -35,6 +35,42 @@ class ReconciliationAgent:
             or item.get("activity")
             or ""
         )
+
+        # Deduplication on (item_type, subject)
+        clean_subject = query.strip().lower()
+        if clean_subject:
+            try:
+                from core.database import get_db_connection
+                _cnx = get_db_connection()
+                if _cnx:
+                    with _cnx.cursor(dictionary=True) as _cur:
+                        _cur.execute("""
+                            SELECT id, risk_score, risk_level, risk_category, reasoning, is_out_of_scope
+                            FROM tracker_items
+                            WHERE project_id = %s
+                              AND item_type = %s
+                              AND LOWER(title) = %s
+                              AND status = 'OPEN'
+                            LIMIT 1
+                        """, (project_id, item_type, clean_subject))
+                        existing = _cur.fetchone()
+                        if existing:
+                            _cnx.close()
+                            return {
+                                "risk_score": existing["risk_score"],
+                                "risk_level": existing["risk_level"],
+                                "risk_category": existing.get("risk_category") or "GENERAL",
+                                "description": f"Deduplicated from active tracker item #{existing['id']}.",
+                                "is_out_of_scope": bool(existing.get("is_out_of_scope")),
+                                "requires_escalation": existing["risk_level"] in ("HIGH", "CRITICAL"),
+                                "confidence": 0.95,
+                                "reasoning": existing.get("reasoning") or "Matched existing active tracker item.",
+                                "is_deduplicated": True,
+                            }
+                    _cnx.close()
+            except Exception:
+                pass
+
         evidence = MCPTools.search_baseline(project_id, query) if query else []
         
         evidence_text = "\n".join([

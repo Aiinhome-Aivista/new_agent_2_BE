@@ -155,6 +155,111 @@ WORKING_DAY_BUFFER: int = 3
 DUPLICATE_SIMILARITY_THRESHOLD: float = 0.85
 CAPACITY_UTILISATION: float = 0.80
 WORKING_DAYS_PER_WEEK: int = 5
+SENSITIVITY_UTILISATION_LEVELS: List[float] = [0.60, 0.70, 0.80, 0.90]
+
+# Standard summary key names used across summary generation, validation, DTOs and API
+SUMMARY_KEYS: Dict[str, str] = {
+    "CANONICAL_CANDIDATES": "canonical_candidates",
+    "IN_SCOPE_RECORDS": "in_scope_records",
+    "WORK_ITEMS": "work_items",
+    "WORK_ITEM_ELIGIBLE_COUNT": "work_item_eligible_count",
+    "OUT_OF_SCOPE_RECORDS": "out_of_scope_records",
+    "OUT_OF_SCOPE": "out_of_scope",
+    "PENDING_REVIEW_COUNT": "pending_review_count",
+    "PENDING_REVIEW": "pending_review",
+    "ROLES_REGISTER_COUNT": "roles_register_count",
+    "ROLES_REGISTER": "roles_register",
+    "CUSTOMER_DEPENDENCIES_COUNT": "customer_dependencies_count",
+    "CLIENT_DEPENDENCIES": "client_dependencies",
+    "CLIENT_RESPONSIBILITIES_COUNT": "client_responsibilities_count",
+    "GOVERNANCE_OBLIGATIONS_COUNT": "governance_obligations_count",
+    "MILESTONES_COUNT": "milestones_count",
+    "MILESTONES": "milestones",
+    "PAYMENT_MILESTONES_COUNT": "payment_milestones_count",
+    "COMMITMENTS_COUNT": "commitments_count",
+    "COMMITMENTS": "commitments",
+    "CONTRACTUAL_RISKS_COUNT": "contractual_risks_count",
+    "COUNTS_RECONCILED": "counts_reconciled",
+}
+
+# Only these critical gate categories trigger artifact_status = 'BLOCKED'
+# Data warnings and schedule overruns NEVER block baseline approval
+BLOCKING_VALIDATION_CATEGORIES: Set[str] = {
+    "SCHEMA_CORRUPTION",
+    "SCHEMA_VIOLATION",
+    "ZERO_SCOPE_ITEMS",
+    "INVALID_CONTRACT_DATES",
+    "SUMMARY_RECONCILIATION_MISMATCH",
+    "UNVERIFIED_MANDATORY_CONTRACT_DATE_EVIDENCE",
+    "CYCLIC_DAG_DEPENDENCIES",
+    "CLIENT_OWNERSHIP_IN_WORK_ITEMS",
+}
+
+# Two-layer work structure: record classes
+RECORD_CLASSES: Set[str] = {
+    "PROJECT_WORK",       # Build work items consumed by developer capacity
+    "PHASE_DELIVERABLE", # Tangible PM/Lead sign-off artifacts tracked on timeline, excluded from dev build capacity
+    "ROLE",              # Roles register definitions & matrices
+    "GOVERNANCE",        # Steering committee & governance oversight
+    "CLIENT_DEPENDENCY", # External client prerequisites gating delivery
+    "COMMERCIAL_TERM",   # Trigger-based terms, billing SLAs, expenses
+    "CONTEXT",           # Contextual clauses, introductory preambles, location metadata
+}
+
+# Cross-cutting phase work packages (Fix 2)
+CROSS_CUTTING_PHASE_PACKAGES: List[Dict[str, Any]] = [
+    {
+        "package_id": "wp_phase_design",
+        "name": "Design & Architecture",
+        "phase": "ASSESSMENT",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["design", "architecture", "plan", "data model", "specification", "discovery"]
+    },
+    {
+        "package_id": "wp_phase_test",
+        "name": "Testing Strategy & Preparation",
+        "phase": "BUILD",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["test strategy", "test plan", "qa strategy", "test environment"]
+    },
+    {
+        "package_id": "wp_phase_uat_support",
+        "name": "UAT Support & Defect Resolution",
+        "phase": "UAT",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["uat support", "defect fixing", "defect resolution", "user acceptance testing support"]
+    },
+    {
+        "package_id": "wp_phase_training",
+        "name": "User Training & Documentation",
+        "phase": "UAT",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["training", "manual", "user guide", "training session", "enablement"]
+    },
+    {
+        "package_id": "wp_phase_cutover",
+        "name": "Cutover & Go-Live Deployment",
+        "phase": "GO_LIVE",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["cutover", "go-live", "deploy", "release", "production deployment", "launch"]
+    },
+    {
+        "package_id": "wp_phase_hypercare",
+        "name": "Hypercare & Final Handover",
+        "phase": "HYPERCARE",
+        "package_type": "CROSS_CUTTING_PHASE",
+        "keywords": ["hypercare", "hyper-care", "post go-live", "technical support", "handover", "knowledge transfer"]
+    },
+]
+
+# Phase-bound placement rules for placing work items inside their phase windows (Fix 3)
+PHASE_PLACEMENT_KEYWORDS: Dict[str, List[str]] = {
+    "ASSESSMENT_EARLY": ["project plan", "requirement list", "functional requirement", "architecture", "discovery", "work plan"],
+    "BUILD_EARLY": ["test strategy", "data model", "base template", "setup", "foundation", "authentication", "access control"],
+    "UAT_LATE": ["cutover plan", "training manual", "user training", "go-live preparation"],
+    "GO_LIVE": ["go-live deployment", "production cutover", "production deployment", "launch", "release"],
+    "HYPERCARE_END": ["hypercare", "hyper-care", "handover", "knowledge transfer", "warranty support", "stabilisation"],
+}
 
 # ── 6. Trigger-Based Commercial Terms ─────────────────────────────────────────
 
@@ -466,6 +571,7 @@ def compute_capacity_and_shortfall(
     dev_count: int,
     utilisation: float,
     build_weeks: float,
+    phase_deliverable_effort_dev_weeks: float = 0.0,
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -487,6 +593,7 @@ def compute_capacity_and_shortfall(
     tight_pct = cfg.get("tight_shortfall_percent", TIGHT_SHORTFALL_PERCENT)
     
     demand = round(max(0.0, float(demand_dev_weeks)), 1)
+    phase_effort = round(max(0.0, float(phase_deliverable_effort_dev_weeks)), 1)
     devs = max(1, int(dev_count))
     util = max(0.1, min(1.0, float(utilisation)))
     b_weeks = max(0.1, float(build_weeks))
@@ -510,9 +617,31 @@ def compute_capacity_and_shortfall(
     # Invariant check: never report FEASIBLE if demand > available
     if demand > avail and feasibility == "FEASIBLE":
         feasibility = "TIGHT" if shortfall <= tight_threshold else "INFEASIBLE"
+
+    # Compute sensitivity table across utilisation levels (0.6, 0.7, 0.8, 0.9)
+    sensitivity = []
+    for u in SENSITIVITY_UTILISATION_LEVELS:
+        s_avail = round(devs * u * b_weeks, 1)
+        s_shortfall = round(max(0.0, demand - s_avail), 1)
+        if s_shortfall == 0.0 and demand <= s_avail:
+            s_feasibility = "FEASIBLE"
+        elif s_shortfall <= tight_threshold:
+            s_feasibility = "TIGHT"
+        else:
+            s_feasibility = "INFEASIBLE"
+        if demand > s_avail and s_feasibility == "FEASIBLE":
+            s_feasibility = "TIGHT" if s_shortfall <= tight_threshold else "INFEASIBLE"
+        sensitivity.append({
+            "utilisation": u,
+            "available_dev_weeks": s_avail,
+            "shortfall_dev_weeks": s_shortfall,
+            "feasibility": s_feasibility,
+        })
         
     return {
         "demand_dev_weeks": demand,
+        "phase_deliverable_effort_dev_weeks": phase_effort,
+        "demand_scope": "PROJECT_WORK only (PHASE_DELIVERABLE effort tracked separately)",
         "available_dev_weeks": avail,
         "headcount_available": devs,
         "developers_needed": needed,
@@ -520,6 +649,7 @@ def compute_capacity_and_shortfall(
         "utilisation": util,
         "build_weeks": b_weeks,
         "feasibility": feasibility,
+        "sensitivity": sensitivity,
     }
 
 
@@ -588,8 +718,9 @@ def compute_baseline_summary_counts(data: Dict[str, Any]) -> Dict[str, int]:
     to guarantee 100% reconciliation between summary, cards, and tables.
     """
     all_recs = data.get("all_records") or data.get("structured_records") or []
+    raw_work_items = data.get("work_items") or data.get("scope_items") or []
     work_items = [
-        w for w in (data.get("work_items") or data.get("scope_items") or [])
+        w for w in raw_work_items
         if not w.get("umbrella") and w.get("work_item_eligible") is not False
     ]
     out_of_scope = data.get("out_of_scope_items") or data.get("out_of_scope_records") or [
@@ -601,14 +732,15 @@ def compute_baseline_summary_counts(data: Dict[str, Any]) -> Dict[str, int]:
     roles_reg = data.get("roles_register") or [
         r for r in all_recs if r.get("record_category") == "ROLES_REGISTER" or r.get("record_type") == "Role Description"
     ]
-    cust_deps = data.get("customer_dependencies") or [
-        r for r in all_recs if r.get("record_category") == "CUSTOMER_DEPENDENCY" or r.get("role") == "CLIENT_DUTY"
+    # Only genuine CUSTOMER_DEPENDENCY records count as customer dependencies (not generic client governance)
+    cust_deps = data.get("customer_dependencies") if data.get("customer_dependencies") is not None else [
+        r for r in all_recs if r.get("record_category") == "CUSTOMER_DEPENDENCY"
     ]
     client_resps = data.get("client_responsibilities") or [
-        r for r in all_recs if r.get("record_type") == "Client Responsibility" and r not in roles_reg
+        r for r in all_recs if r.get("record_category") == "CLIENT_RESPONSIBILITY" or (r.get("record_type") == "Client Responsibility" and r not in roles_reg and r not in cust_deps)
     ]
     gov_obligations = data.get("governance_obligations") or [
-        r for r in all_recs if r.get("record_category") == "GOVERNANCE_OBLIGATION" and r not in roles_reg
+        r for r in all_recs if r.get("record_category") in ("GOVERNANCE_OBLIGATION", "GOVERNANCE") and r not in roles_reg
     ]
     milestones = data.get("milestones") or [
         r for r in all_recs if r.get("category") == "MILESTONE" or r.get("record_category") == "MILESTONE"
@@ -617,19 +749,26 @@ def compute_baseline_summary_counts(data: Dict[str, Any]) -> Dict[str, int]:
         m for m in milestones if m.get("fee_percentage") or "%" in str(m.get("name", ""))
     ]
     commitments = data.get("commitments") or [
-        r for r in all_recs if r.get("record_category") == "COMMITMENT" and r not in roles_reg
+        r for r in all_recs if r.get("record_category") in ("COMMITMENT", "COMMERCIAL_TERM") and r not in roles_reg
     ]
     risks = data.get("contractual_risks") or data.get("risks_and_ambiguities") or []
     
     wi_count = len(work_items)
+    tot_candidates = len(all_recs) if all_recs else (wi_count + len(out_of_scope) + len(pending_review))
     predicted_deadlines = sum(
         1 for w in work_items
         if w.get("predicted_deadline") or w.get("estimated_deadline")
     )
     
     return {
-        "canonical_candidates": len(all_recs) if all_recs else (wi_count + len(out_of_scope) + len(pending_review)),
+        "raw_map_candidates": tot_candidates,
+        "total_raw_candidates": tot_candidates,
+        "total_input_candidates": tot_candidates,
+        "canonical_candidates": tot_candidates,
+        "verified_atomic_claims": tot_candidates,
+        "atomic_claims_count": tot_candidates,
         "in_scope_records": wi_count,
+        "in_scope_work_items": wi_count,
         "work_items": wi_count,
         "work_item_eligible_count": wi_count,
         "out_of_scope_records": len(out_of_scope),

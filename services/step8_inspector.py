@@ -598,6 +598,30 @@ class Step8Inspector:
             })
             curr_phase_start = p_end
 
+        # FIX 3: Phase milestones take their dates from the derived phases (provenance DERIVED_FROM_DURATION)
+        for m in sorted_milestones:
+            if not m.get("planned_date") or m.get("date_provenance") == "UNRESOLVED":
+                m_name_l = (m.get("name") or "").lower()
+                for dp in derived_project_phases:
+                    dp_name_l = dp["phase_name"].lower()
+                    tokens_m = set(re.findall(r"\b[a-z]{3,}\b", m_name_l)) - {"phase", "stage", "timeline"}
+                    tokens_dp = set(re.findall(r"\b[a-z]{3,}\b", dp_name_l)) - {"phase", "stage", "timeline"}
+                    if tokens_m and tokens_dp and (tokens_m.intersection(tokens_dp) or any(t in dp_name_l for t in tokens_m)):
+                        m["planned_date"] = dp["end_date"]
+                        m["date_provenance"] = "DERIVED_FROM_DURATION"
+                        m["status"] = "Planned"
+                        m["deadline_text"] = f"Derived from {dp['phase_name']} ({dp['duration_weeks']} weeks)"
+                        break
+
+        # FIX 2: Build two-layer hierarchical Work Packages and place items in phase windows
+        from services.work_package_service import WorkPackageService
+        schedule_prediction = WorkPackageService.place_items_in_phase_windows(
+            schedule_prediction, derived_project_phases
+        )
+        work_packages, schedule_prediction = WorkPackageService.build_work_packages(
+            schedule_prediction, derived_project_phases
+        )
+
         # Check TIMELINE_CONFLICT (FIX 3: Emit ONE TIMELINE_CONFLICT warning using shared detector)
         has_timeline_conflict = any(c.get("conflict_type") == "TIMELINE_CONFLICT" for c in conflicts)
         if not has_timeline_conflict:
@@ -661,6 +685,7 @@ class Step8Inspector:
             "dag_acyclic": dag_valid,
             "schedule_prediction_preview": schedule_prediction,
             "work_items_schedule": schedule_prediction,
+            "work_packages": work_packages,
             "date_provenance_breakdown": date_provenance_counts,
             "schedule_conflicts": conflicts,
             "schedule_warnings": conflicts,

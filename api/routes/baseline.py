@@ -2384,6 +2384,7 @@ def resolve_hitl_timeline_contradiction(
                 notes=payload.notes or "",
                 user_id=current_user.get("id"),
             )
+            updated_art["requires_hitl"] = False
             FinalBaselineService.save_atomic_and_verify(updated_art)
     except Exception as art_err:
         print(f"[HITL Resolve] Artifact update warning: {art_err}")
