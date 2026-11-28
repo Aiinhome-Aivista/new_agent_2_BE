@@ -15,6 +15,9 @@ from core.baseline_config import (
     CORPORATE_SUFFIXES,
     WORK_ACTIVITY_VERBS,
     DEPENDENCY_TAXONOMY,
+    INVOICE_BILLING_PATTERNS,
+    ONGOING_ROLE_RESPONSIBILITY_PATTERNS,
+    PROCESS_UNDERSTANDING_PATTERNS,
 )
 
 
@@ -51,6 +54,10 @@ class PartyRegistry:
             and self.client_stem
             and (self.vendor_stem == self.client_stem or self.vendor_stem in self.client_stem or self.client_stem in self.vendor_stem)
         )
+        if self.vendor_stem and not self.has_stem_collision:
+            self.vendor_aliases.add(self.vendor_stem)
+        if self.client_stem and not self.has_stem_collision:
+            self.client_aliases.add(self.client_stem)
 
     @staticmethod
     def _clean_stem(name: str) -> str:
@@ -265,6 +272,10 @@ class PartyResolver:
         if has_vendor_custom and not has_client_custom:
             return "Vendor"
 
+        # Invoicing and payment approval is strictly a client responsibility even if vendor pronouns ("our invoices") appear
+        if any(re.search(pat, text_lower) for pat in INVOICE_BILLING_PATTERNS) or any(k in text_lower for k in ["approving payments", "pending invoices"]):
+            return "Client"
+
         # Check pronouns via PRONOUN_MAP
         words = re.findall(r"\b[A-Za-z]+\b", text_lower)
         pronoun_vendors = sum(1 for w in words if PRONOUN_MAP.get(w) == "VENDOR")
@@ -317,8 +328,14 @@ class PartyResolver:
         """
         Determines whether a duty describes an actionable engineering, delivery,
         or project management activity that should qualify as VENDOR_WORK (category ACTIVITY).
+        Excludes ongoing role responsibilities and non-artifact process statements.
         """
         if not duty_text:
             return False
-        tokens = set(re.findall(r"\b[A-Za-z]+\b", duty_text.lower()))
+        d_lower = duty_text.lower()
+        if any(re.search(pat, d_lower) for pat in ONGOING_ROLE_RESPONSIBILITY_PATTERNS):
+            return False
+        if any(re.search(pat, d_lower) for pat in PROCESS_UNDERSTANDING_PATTERNS):
+            return False
+        tokens = set(re.findall(r"\b[A-Za-z]+\b", d_lower))
         return bool(tokens.intersection(WORK_ACTIVITY_VERBS))

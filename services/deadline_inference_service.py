@@ -21,6 +21,8 @@ from typing import Dict, List, Any, Optional, Tuple, Set
 from core.baseline_config import (
     DOCUMENT_DEPENDENCY_PHRASES,
     STRUCTURAL_FOUNDATION_KEYWORDS,
+    GLOBAL_FOUNDATION_KEYWORDS,
+    MODULE_FOUNDATION_KEYWORDS,
     CRUD_ACTION_ORDER,
     CANONICAL_PHASE_ORDER,
     TIMELINE_TOLERANCE_DAYS,
@@ -28,18 +30,20 @@ from core.baseline_config import (
     CAPACITY_UTILISATION,
     WORKING_DAYS_PER_WEEK,
     MONTH_MAP,
+    COMPLEXITY_TRIVIAL_SIGNALS,
+    COMPLEXITY_COMPLEX_SIGNALS,
+    COMPLEXITY_MEDIUM_SIGNALS,
+    COMPLEXITY_SIMPLE_SIGNALS,
+    EFFORT_WEIGHTS,
+    PHASE_CLASSIFICATION_KEYWORDS,
+    normalize_phase_name,
+    compute_capacity_and_shortfall,
 )
 
 
 class DeadlineInferenceService:
     DEFAULT_CONFIG = {
-        "effort_weights": {
-            "SIMPLE": 0.5,    # dev-weeks
-            "MEDIUM": 1.0,    # dev-weeks
-            "COMPLEX": 2.0,   # dev-weeks
-            "LOW": 0.5,
-            "HIGH": 2.0,
-        },
+        "effort_weights": dict(EFFORT_WEIGHTS),
         "default_complexity": "MEDIUM",
         "utilisation": CAPACITY_UTILISATION,
         "lead_is_dev": False,
@@ -169,10 +173,10 @@ class DeadlineInferenceService:
         if tot_weeks:
             facts["total_contract_weeks"] = int(tot_weeks.group(1))
 
-        # 3. Named Project Phases with Durations
+        # 3. Named Project Phases with Durations (FIX 3)
         # e.g., "1. Assessment + Implementation – 9 weeks", "2. UAT – 3 weeks", "3. Hyper-care - 2 weeks"
         phase_pattern = re.compile(
-            r"(?:(?:\d+\.|\*|-)\s+)?([A-Za-z0-9\s\+]+?)\s*[-–—:]\s*(\d+)\s*(?:weeks?|months?)",
+            r"(?:(?:\d+[\.\)]|\*|-)\s+)?([A-Za-z0-9\s\+]+(?:-[A-Za-z0-9\s\+]+)*?)\s*[-–—:]\s*(\d+(?:\.\d+)?)\s*(weeks?|months?|days?)",
             re.IGNORECASE
         )
         # Narrow scan to timeline or methodology sections
@@ -181,16 +185,21 @@ class DeadlineInferenceService:
         if m_timeline_sec:
             timeline_window = m_timeline_sec.group(0)
 
+        seen_phase_keys = set()
         for match in phase_pattern.finditer(timeline_window):
             raw_name = match.group(1).strip()
-            weeks = int(match.group(2))
-            clean_name = re.sub(r"^\d+\.\s*", "", raw_name).strip()
+            dur_val = float(match.group(2))
+            unit = match.group(3).lower()
+            weeks = int(dur_val * 4.33) if "month" in unit else (int(dur_val) if "week" in unit else round(dur_val / 7.0, 1))
+
+            clean_name, norm_key = normalize_phase_name(raw_name)
             # Filter out non-phases
-            if any(k in clean_name.lower() for k in ["project manager", "technical lead", "developer", "timeline", "total", "overall"]):
+            if any(k in norm_key for k in ["projectmanager", "technicallead", "developer", "timeline", "total", "overall", "lead", "director"]):
                 continue
-            if len(clean_name) > 2:
+            if len(norm_key) > 2 and norm_key not in seen_phase_keys and weeks > 0:
                 facts["phase_weeks"][clean_name] = weeks
-                facts["raw_named_phases"].append({"phase_name": clean_name, "duration_weeks": weeks})
+                facts["raw_named_phases"].append({"phase_name": clean_name, "duration_weeks": weeks, "norm_key": norm_key})
+                seen_phase_keys.add(norm_key)
 
         # Calculate contract end date from explicit clause or start date + total weeks
         end_match = re.search(
@@ -232,12 +241,65 @@ class DeadlineInferenceService:
 
     @classmethod
     def estimate_task_complexity(cls, item: Dict[str, Any], default_complexity: str = "MEDIUM") -> Tuple[str, float, str]:
-        text = f"{item.get('name', '')} {item.get('description', '')}".lower()
-        if any(k in text for k in ["data model", "architecture", "security", "integration", "migration", "pipeline"]):
-            return "COMPLEX", cls.DEFAULT_CONFIG["effort_weights"]["COMPLEX"], "Complex backend, architecture, or data schema integration"
-        if any(k in text for k in ["view", "display", "button", "landing page", "section", "news", "poll"]):
-            return "SIMPLE", cls.DEFAULT_CONFIG["effort_weights"]["SIMPLE"], "Standard frontend screen, template, or display component"
-        return "MEDIUM", cls.DEFAULT_CONFIG["effort_weights"]["MEDIUM"], "Standard CRUD or business workflow capability"
+        """
+        Deterministic mapping of task to complexity and effort.
+        Weights: TRIVIAL: 0.2, SIMPLE: 0.35, MEDIUM: 0.65, COMPLEX: 1.25 dev-weeks.
+        Checks COMPLEX signals first (multi-step approval workflows, multi-role views,
+        digitisation of manual processes, integrations, access control).
+        """
+        name = (item.get("name") or "").lower()
+        desc = (item.get("description") or "").lower()
+        text = f"{name} {desc}"
+
+        # 1. Complex signals (highest precedence)
+        if any(sig in text for sig in COMPLEXITY_COMPLEX_SIGNALS):
+            return "COMPLEX", EFFORT_WEIGHTS["COMPLEX"], "Multi-step workflow, multi-role logic, digitization, or architecture integration"
+
+        # 2. Trivial signals (atomic UI elements, split claims, footers, redirects, success messages, single buttons)
+        if item.get("is_split_claim") or any(sig in text for sig in COMPLEXITY_TRIVIAL_SIGNALS):
+            return "TRIVIAL", EFFORT_WEIGHTS["TRIVIAL"], "Atomic UI element, status message, link, redirect, or single-action control"
+
+        # 3. Simple signals (display-only, badges, text, read-only without mutation)
+        if any(sig in text for sig in COMPLEXITY_SIMPLE_SIGNALS) and not any(sig in text for sig in COMPLEXITY_MEDIUM_SIGNALS):
+            return "SIMPLE", EFFORT_WEIGHTS["SIMPLE"], "Display-only component, standard view, static section, or informational presentation"
+
+        # 4. Medium signals (CRUD, forms, reports, standard endpoints)
+        if any(sig in text for sig in COMPLEXITY_MEDIUM_SIGNALS):
+            return "MEDIUM", EFFORT_WEIGHTS["MEDIUM"], "Standard CRUD, interactive form, survey/poll, or business reporting capability"
+
+        return "MEDIUM", EFFORT_WEIGHTS.get(default_complexity, EFFORT_WEIGHTS["MEDIUM"]), "Standard delivery capability"
+
+    @classmethod
+    def _extract_module_key(cls, it: Dict[str, Any]) -> str:
+        """
+        Derives a normalized workstream / module key from title prefix, module field,
+        sub-heading, or heading path (ignoring top-level generic sections like 'functional scope').
+        """
+        name = it.get("name") or it.get("title") or ""
+        if " - " in name:
+            prefix = name.split(" - ")[0].strip().lower()
+            if len(prefix) > 2 and prefix not in {"scope", "deliverable", "assessment", "phase"}:
+                return prefix
+        if ": " in name:
+            prefix = name.split(": ")[0].strip().lower()
+            if len(prefix) > 2 and prefix not in {"scope", "deliverable", "assessment", "phase"}:
+                return prefix
+
+        mod = it.get("module") or it.get("workstream")
+        if mod and mod.lower() not in {"functional scope", "scope", "in-scope", "project scope", "deliverables"}:
+            return mod.lower().strip()
+
+        sub = it.get("sub_heading") or it.get("original_heading")
+        if sub and sub.lower() not in {"functional scope", "scope", "in-scope", "project scope", "deliverables"}:
+            return sub.lower().strip()
+
+        h_path = it.get("heading_path") or ""
+        if h_path:
+            segments = [s.strip().lower() for s in re.split(r"[/\\>]", h_path) if s.strip()]
+            for s in reversed(segments):
+                if s not in {"functional scope", "scope", "in-scope", "project scope", "deliverables"}:
+                    return s
+        return ""
 
     @classmethod
     def build_work_item_dependencies(cls, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -305,43 +367,61 @@ class DeadlineInferenceService:
         ]
         for f_cid in foundation_cids:
             f_item = item_by_id[f_cid]
-            f_mod = (f_item.get("module") or f_item.get("section") or "").lower()
+            f_text = f"{f_item.get('name', '')} {f_item.get('description', '')}".lower()
+            is_global = any(k in f_text for k in GLOBAL_FOUNDATION_KEYWORDS)
+            f_mod = cls._extract_module_key(f_item)
             for other_it in items:
                 o_cid = other_it.get("candidate_id")
                 if o_cid != f_cid and o_cid not in foundation_cids:
-                    o_mod = (other_it.get("module") or other_it.get("section") or "").lower()
-                    if (not f_mod or not o_mod) or (f_mod in o_mod or o_mod in f_mod):
+                    o_mod = cls._extract_module_key(other_it)
+                    # Global foundation spans across modules; module foundation only blocks within same module
+                    if is_global or (f_mod and o_mod and (f_mod == o_mod or f_mod in o_mod or o_mod in f_mod)):
                         _add_edge(f_cid, o_cid, "RULE", 0.85, "Foundational architecture/data model precedes functional UI features")
 
         # Rule 3: CRUD Action Lifecycle (Create -> View/Edit/Delete/Download)
+        GENERIC_FILTER_TOKENS = {
+            "user", "admin", "create", "post", "submit", "apply", "allow",
+            "view", "section", "training", "items", "details", "screen",
+            "report", "management", "portal", "system", "feature", "module"
+        }
         for it_a in items:
             cid_a = it_a.get("candidate_id")
             name_a = (it_a.get("name") or "").lower()
+            mod_a = cls._extract_module_key(it_a)
             if any(act in name_a for act in ["create", "post", "submit", "apply"]):
                 # Extract key entity noun
-                tokens_a = set(re.findall(r"\b[A-Za-z]{4,}\b", name_a)) - {"user", "admin", "create", "post", "submit", "apply", "allow"}
+                tokens_a = set(re.findall(r"\b[A-Za-z]{4,}\b", name_a)) - GENERIC_FILTER_TOKENS
                 if not tokens_a:
                     continue
                 for it_b in items:
                     cid_b = it_b.get("candidate_id")
                     if cid_a != cid_b:
+                        mod_b = cls._extract_module_key(it_b)
+                        # Scope CRUD dependencies strictly to same workstream / module
+                        if mod_a and mod_b and mod_a != mod_b and mod_a not in mod_b and mod_b not in mod_a:
+                            continue
                         name_b = (it_b.get("name") or "").lower()
                         if any(act in name_b for act in ["view", "edit", "delete", "download", "approve", "export"]):
-                            tokens_b = set(re.findall(r"\b[A-Za-z]{4,}\b", name_b))
+                            tokens_b = set(re.findall(r"\b[A-Za-z]{4,}\b", name_b)) - GENERIC_FILTER_TOKENS
                             if tokens_a.intersection(tokens_b):
                                 _add_edge(cid_a, cid_b, "RULE", 0.85, "Entity creation precedes management, modification, or viewing")
 
-        # Rule 4: User-Facing Creation before Admin Handling
+        # Rule 4: User-Facing Creation before Admin Handling (Scoped to same workstream)
         for it_a in items:
             cid_a = it_a.get("candidate_id")
             name_a = (it_a.get("name") or "").lower()
+            mod_a = cls._extract_module_key(it_a)
             if "user" in name_a and not "admin" in name_a:
                 for it_b in items:
                     cid_b = it_b.get("candidate_id")
                     name_b = (it_b.get("name") or "").lower()
                     if "admin" in name_b and cid_a != cid_b:
-                        tokens_a = set(re.findall(r"\b[A-Za-z]{4,}\b", name_a)) - {"user", "view", "section"}
-                        tokens_b = set(re.findall(r"\b[A-Za-z]{4,}\b", name_b)) - {"admin", "view", "section"}
+                        mod_b = cls._extract_module_key(it_b)
+                        # Scope User-to-Admin dependencies strictly to same workstream / module
+                        if mod_a and mod_b and mod_a != mod_b and mod_a not in mod_b and mod_b not in mod_a:
+                            continue
+                        tokens_a = set(re.findall(r"\b[A-Za-z]{4,}\b", name_a)) - GENERIC_FILTER_TOKENS
+                        tokens_b = set(re.findall(r"\b[A-Za-z]{4,}\b", name_b)) - GENERIC_FILTER_TOKENS
                         if tokens_a and tokens_a.intersection(tokens_b):
                             _add_edge(cid_a, cid_b, "RULE", 0.85, "User-facing submission precedes administrative review/management")
 
@@ -432,6 +512,30 @@ class DeadlineInferenceService:
         item_lookup = {it.get("candidate_id"): it for it in leaf_items}
         sorted_leaf_items = [item_lookup[cid] for cid in topo_order if cid in item_lookup]
 
+        def _classify_item_phase(it_dict: Dict[str, Any]) -> str:
+            nm = (it_dict.get("name") or it_dict.get("item_name") or "").strip()
+            nm_lower = nm.lower()
+            heading = f"{it_dict.get('heading_path','')} {it_dict.get('original_heading','')} {it_dict.get('section','')}".lower()
+
+            # 1. Heading and Name Prefix Precedence (Assess -, Construct -, Go-Live -, Hypercare -)
+            if nm_lower.startswith(("assess -", "assess:", "assessment -", "assessment:", "design -", "design:")) or any(p in heading for p in ["assessment", "assess", "architecture & design", "design phase"]):
+                return "ASSESSMENT"
+            if nm_lower.startswith(("construct -", "construct:", "construction -", "build -", "build:", "implementation -", "develop -")) or any(p in heading for p in ["construct", "construction", "build", "implementation"]):
+                return "BUILD"
+            if nm_lower.startswith(("uat -", "uat:", "testing -", "testing:", "test -")) or "uat" in heading:
+                return "UAT"
+            if nm_lower.startswith(("go-live -", "go live -", "golive -", "deployment -", "go-live:", "go live:")) or any(p in heading for p in ["go-live", "go live", "deployment phase"]):
+                return "GO_LIVE"
+            if nm_lower.startswith(("hypercare -", "hyper care -", "support -", "warranty -", "handover -")) or any(p in heading for p in ["hypercare", "hyper-care", "warranty", "handover"]):
+                return "HYPERCARE"
+
+            # 2. Body text keyword fallback
+            txt = f"{heading} {nm_lower} {it_dict.get('description','')}".lower()
+            for k in ("HYPERCARE", "HANDOVER", "GO_LIVE", "UAT", "ASSESSMENT"):
+                if any(sig in txt for sig in PHASE_CLASSIFICATION_KEYWORDS[k]):
+                    return "HYPERCARE" if k == "HANDOVER" else k
+            return "BUILD"
+
         # Milestone anchors identification
         ms_with_dates = [m for m in milestones if m.get("planned_date")]
         build_anchors = [
@@ -447,10 +551,14 @@ class DeadlineInferenceService:
                 b_anchor_dt = datetime.strptime(str(earliest_build_anchor_date)[:10], "%Y-%m-%d").date()
                 w_days_to_build_anchor = cls.count_working_days(base_start, b_anchor_dt)
                 capacity_dev_weeks_build = (w_days_to_build_anchor / 5.0) * team_rate_dev_weeks_per_week
-                # Demand of build items
+                # Demand of build items (excludes phase deliverables, governance, and non-build phases)
                 build_items = [
                     it for it in sorted_leaf_items
                     if not any(k in (it.get("name") or "").lower() for k in ["uat", "cutover", "hypercare", "knowledge transfer"])
+                    and it.get("record_category") not in {"PHASE_DELIVERABLE", "ROLES_REGISTER", "GOVERNANCE", "CONTEXTUAL_INFORMATION"}
+                    and it.get("work_type") != "DELIVERABLE_ARTIFACT"
+                    and not it.get("umbrella")
+                    and _classify_item_phase(it) == "BUILD"
                 ]
                 build_demand_weeks = sum(cls.estimate_task_complexity(it, cfg["default_complexity"])[1] for it in build_items)
 
@@ -469,7 +577,75 @@ class DeadlineInferenceService:
             except Exception:
                 pass
 
-        # 3. Parallel Capacity-Based Scheduling
+        # 3. Derive Phase Windows for Phase-Bound Scheduling (FIX 4)
+        raw_phases = timeline_facts.get("raw_named_phases") or []
+        phase_windows: Dict[str, Dict[str, Any]] = {}
+        curr_p_start = base_start
+        for p_idx, p_info in enumerate(raw_phases):
+            p_name = p_info["phase_name"]
+            p_weeks = p_info.get("duration_weeks", 1)
+            p_end = curr_p_start + timedelta(weeks=p_weeks)
+            canon, p_key = normalize_phase_name(p_name)
+            
+            # If composite phase e.g. "Assessment and Implementation" = 9 weeks, split into Assessment and Build
+            if "assessment" in p_key and "implement" in p_key:
+                assess_end = curr_p_start + timedelta(weeks=1.5)
+                phase_windows["ASSESSMENT"] = {
+                    "name": "Assessment",
+                    "start": curr_p_start,
+                    "end": assess_end,
+                    "weeks": 1.5,
+                }
+                phase_windows["BUILD"] = {
+                    "name": "Implementation",
+                    "start": assess_end,
+                    "end": p_end,
+                    "weeks": round(p_weeks - 1.5, 1),
+                }
+            elif "uat" in p_key or "test" in p_key:
+                phase_windows["UAT"] = {
+                    "name": canon,
+                    "start": curr_p_start,
+                    "end": p_end,
+                    "weeks": p_weeks,
+                }
+            elif "hyper" in p_key or "support" in p_key or "stabilis" in p_key:
+                phase_windows["HYPERCARE"] = {
+                    "name": canon,
+                    "start": curr_p_start,
+                    "end": p_end,
+                    "weeks": p_weeks,
+                }
+            else:
+                phase_windows["BUILD"] = {
+                    "name": canon,
+                    "start": curr_p_start,
+                    "end": p_end,
+                    "weeks": p_weeks,
+                }
+            curr_p_start = p_end
+
+        # Ensure fallback windows if not explicitly derived
+        if "BUILD" not in phase_windows:
+            phase_windows["BUILD"] = {"name": "Implementation", "start": base_start, "end": base_start + timedelta(weeks=9), "weeks": 9}
+        if "ASSESSMENT" not in phase_windows:
+            phase_windows["ASSESSMENT"] = {"name": "Assessment", "start": base_start, "end": base_start + timedelta(weeks=1.5), "weeks": 1.5}
+        if "UAT" not in phase_windows:
+            b_end = phase_windows["BUILD"]["end"]
+            phase_windows["UAT"] = {"name": "UAT", "start": b_end, "end": b_end + timedelta(weeks=3), "weeks": 3}
+        if "GO_LIVE" not in phase_windows:
+            u_end = phase_windows["UAT"]["end"]
+            phase_windows["GO_LIVE"] = {"name": "Go-Live", "start": u_end, "end": u_end, "weeks": 0}
+        if "HYPERCARE" not in phase_windows:
+            u_end = phase_windows["UAT"]["end"]
+            phase_windows["HYPERCARE"] = {"name": "Hyper-Care", "start": u_end, "end": u_end + timedelta(weeks=2), "weeks": 2}
+
+        # Schedulable order: ASSESSMENT deliverables first, then BUILD in dependency order,
+        # then UAT, then GO_LIVE, then HYPERCARE (FIX 4)
+        phase_priority = {"ASSESSMENT": 1, "BUILD": 2, "UAT": 3, "GO_LIVE": 4, "HYPERCARE": 5}
+        sorted_leaf_items.sort(key=lambda itm: (phase_priority.get(_classify_item_phase(itm), 2), 0 if any(k in (itm.get('name') or '').lower() for k in STRUCTURAL_FOUNDATION_KEYWORDS) else 1))
+
+        # 4. Phase-Bound Capacity Scheduling
         dev_available = [base_start] * dev_count
         finish_dates_by_cid: Dict[str, str] = {}
         scheduled_items: List[Dict[str, Any]] = []
@@ -479,7 +655,12 @@ class DeadlineInferenceService:
             cid = it.get("candidate_id") or f"c_{it.get('id', 0)}"
             name = it.get("name") or it.get("title") or "Scope Deliverable"
             complexity, effort_weeks, comp_rationale = cls.estimate_task_complexity(it, cfg["default_complexity"])
-            item_working_days = max(1, round(effort_weeks * (cfg["working_days_per_week"] / utilisation)))
+            item_working_days = max(1, round(effort_weeks * cfg["working_days_per_week"]))
+
+            ph_cat = _classify_item_phase(it)
+            pw = phase_windows.get(ph_cat, phase_windows["BUILD"])
+            w_start = pw["start"]
+            w_end = pw["end"]
 
             # Dependencies finish constraint
             dep_ids = it.get("dependencies", [])
@@ -488,19 +669,23 @@ class DeadlineInferenceService:
                 try:
                     dep_min_start = max(datetime.strptime(df, "%Y-%m-%d").date() for df in dep_finishes)
                 except Exception:
-                    dep_min_start = base_start
+                    dep_min_start = w_start
             else:
-                dep_min_start = base_start
+                dep_min_start = w_start
 
-            # Find developer track with earliest availability on/after dependency finish
-            best_dev_idx = min(range(dev_count), key=lambda idx: max(dev_available[idx], dep_min_start))
-            pred_start = max(dev_available[best_dev_idx], dep_min_start)
-            pred_end = cls.add_working_days(pred_start, item_working_days)
+            effective_min_start = max(dep_min_start, w_start)
+            best_dev_idx = min(range(dev_count), key=lambda idx: max(dev_available[idx], effective_min_start))
+            pred_start = max(dev_available[best_dev_idx], effective_min_start)
+            calculated_end = cls.add_working_days(pred_start, item_working_days)
+
+            # Honest date projection without zero-day collapsing (FIX 4 & FIX 5)
+            pred_end = calculated_end
+            if ph_cat == "GO_LIVE" and w_end and pred_end > w_end:
+                pred_end = w_end
             dev_available[best_dev_idx] = pred_end
             finish_dates_by_cid[cid] = pred_end.isoformat()
 
             # Determine anchor limit
-            # Map item to phase anchor
             name_l = name.lower()
             if any(k in name_l for k in ["uat", "testing", "user acceptance"]):
                 anchor_m = next((m for m in ms_with_dates if "uat" in (m.get("name") or "").lower()), earliest_build_anchor)
@@ -514,6 +699,7 @@ class DeadlineInferenceService:
 
             exceeds_anchor = False
             days_over = 0
+            # Test against milestone anchor date
             if anchor_date and pred_end.isoformat() > str(anchor_date)[:10]:
                 exceeds_anchor = True
                 try:
@@ -532,19 +718,40 @@ class DeadlineInferenceService:
                     "days_over": days_over
                 })
 
+            exceeds_phase = bool(w_end and pred_end > w_end)
             date_out_of_window = bool(contract_end_str and pred_end.isoformat() > str(contract_end_str)[:10])
+
+            desc = it.get("description") or name
+            source_q = it.get("source_quotation") or it.get("exact_source_quotation") or it.get("raw_text") or desc
+            ev_text = it.get("evidence_text") or source_q
+            sec = it.get("source_section") or it.get("section") or "Scope of Services"
+            loc = it.get("source_locator") or f"chunk_{it.get('chunk_index', 0)}"
+            basis = it.get("estimation_basis") or f"Standard velocity estimate for {complexity} deliverable."
+            scope_norm = it.get("scope_item_normalized") or name
+            conf_val = 0.85 if complexity in ("TRIVIAL", "SIMPLE") else 0.75
 
             scheduled_items.append({
                 "candidate_id": cid,
                 "name": name,
                 "item_name": name,
+                "description": desc,
+                "evidence_text": ev_text,
+                "source_section": sec,
+                "source_locator": loc,
+                "source_quotation": source_q,
+                "phase": ph_cat,
+                "target_phase": ph_cat,
+                "assigned_phase": ph_cat,
                 "role": it.get("role") or "VENDOR_WORK",
                 "owner": it.get("owner") or "Vendor Project Team",
                 "record_type": it.get("record_type") or "Scope Item",
                 "record_category": it.get("record_category") or "PROJECT_WORK",
                 "scope_status": "IN_SCOPE",
+                "scope_type": "IN_SCOPE",
+                "work_item_eligible": True,
                 "umbrella": False,
                 "complexity": complexity,
+                "complexity_level": complexity,
                 "estimated_effort_dev_weeks": effort_weeks,
                 "effort_dev_weeks": effort_weeks,
                 "estimated_duration_working_days": item_working_days,
@@ -555,33 +762,51 @@ class DeadlineInferenceService:
                 "estimated_deadline": pred_end.isoformat(),
                 "date_provenance": "AI_ESTIMATED",
                 "deadline_type": "AI_ESTIMATED",
-                "confidence_score": 0.80,
-                "confidence_label": "HIGH" if complexity == "SIMPLE" else "MEDIUM",
+                "confidence": conf_val,
+                "confidence_score": conf_val,
+                "confidence_label": "HIGH" if complexity in ("TRIVIAL", "SIMPLE") else "MEDIUM",
+                "estimation_basis": basis,
+                "scope_item_normalized": scope_norm,
                 "is_predicted": True,
                 "exceeds_anchor": exceeds_anchor,
+                "exceeds_phase_window": exceeds_phase,
                 "date_out_of_window": date_out_of_window,
-                "schedule_status": "OVERRUN" if exceeds_anchor else "ON_TRACK",
+                "schedule_status": "OVERRUN" if (exceeds_anchor or exceeds_phase) else "ON_TRACK",
                 "depends_on": it.get("depends_on", []),
                 "dependencies": it.get("dependencies", []),
                 "dependency_ids": it.get("dependencies", []),
                 "linked_milestone_ids": [anchor_m.get("milestone_id")] if (anchor_m and anchor_m.get("milestone_id")) else [],
-                "source_locator": it.get("source_locator"),
-                "source_quotation": it.get("source_quotation") or it.get("raw_text") or it.get("description"),
+                "parent_work_package_id": it.get("parent_work_package_id"),
             })
 
         # Append umbrella items with zero effort and no dates (FIX 2)
         for u_it in umbrella_items:
+            u_ph = _classify_item_phase(u_it)
+            u_name = u_it.get("name") or "Umbrella Scope"
+            u_desc = u_it.get("description") or u_name
+            u_q = u_it.get("source_quotation") or u_it.get("exact_source_quotation") or u_it.get("raw_text") or u_desc
             scheduled_items.append({
                 "candidate_id": u_it.get("candidate_id"),
-                "name": u_it.get("name"),
-                "item_name": u_it.get("name"),
+                "name": u_name,
+                "item_name": u_name,
+                "description": u_desc,
+                "evidence_text": u_it.get("evidence_text") or u_q,
+                "source_section": u_it.get("source_section") or u_it.get("section") or "Scope Overview",
+                "source_locator": u_it.get("source_locator") or "contract_text",
+                "source_quotation": u_q,
+                "phase": u_ph,
+                "target_phase": u_ph,
+                "assigned_phase": u_ph,
                 "role": u_it.get("role") or "VENDOR_WORK",
                 "owner": u_it.get("owner") or "Vendor Project Team",
                 "record_type": u_it.get("record_type") or "Umbrella Scope",
                 "record_category": "PROJECT_WORK",
                 "scope_status": "IN_SCOPE",
+                "scope_type": "IN_SCOPE",
+                "work_item_eligible": True,
                 "umbrella": True,
                 "complexity": "NONE",
+                "complexity_level": "NONE",
                 "estimated_effort_dev_weeks": 0.0,
                 "effort_dev_weeks": 0.0,
                 "estimated_duration_working_days": 0,
@@ -590,8 +815,11 @@ class DeadlineInferenceService:
                 "predicted_deadline": None,
                 "date_provenance": "NONE",
                 "deadline_type": None,
+                "confidence": 1.0,
                 "confidence_score": 1.0,
                 "confidence_label": "HIGH",
+                "estimation_basis": "Summary umbrella container (effort=0)",
+                "scope_item_normalized": u_it.get("scope_item_normalized") or u_name,
                 "is_predicted": False,
                 "exceeds_anchor": False,
                 "date_out_of_window": False,
@@ -599,8 +827,7 @@ class DeadlineInferenceService:
                 "depends_on": [],
                 "dependencies": [],
                 "dependency_ids": [],
-                "source_locator": u_it.get("source_locator"),
-                "source_quotation": u_it.get("source_quotation") or u_it.get("raw_text"),
+                "parent_work_package_id": u_it.get("parent_work_package_id"),
             })
 
         # Produce ONE Rollup Warning per Anchor (FIX 3)

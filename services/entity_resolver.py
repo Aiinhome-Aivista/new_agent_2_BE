@@ -87,8 +87,8 @@ def _extract_short_title_aliases(cleaned_name: str) -> List[str]:
     if not cleaned_name or len(cleaned_name) < 10:
         return aliases
 
-    # Strategy 1: em-dash / en-dash split
-    for sep in [' — ', ' – ', '—', '–']:
+    # Strategy 1: em-dash / en-dash / hyphen split
+    for sep in [' — ', ' – ', ' - ', '—', '–', ': ']:
         if sep in cleaned_name:
             before = cleaned_name.split(sep)[0].strip()
             after_part = cleaned_name.split(sep, 1)[1].strip()

@@ -459,14 +459,28 @@ class Step7Analyzer:
         timeline_contradiction: Optional[dict] = None
         try:
             from services.timeline_contradiction_detector import detect as _detect_timeline
-            # Build a minimal artifact stub from available step data for the detector
+            # Build an authoritative artifact stub from available step data for the detector (FIX 3)
+            _raw_corpus = (
+                step3_artifact.get("raw_text_corpus")
+                or step3_artifact.get("full_text")
+                or step4_artifact.get("raw_text_corpus")
+                or " .\n ".join(
+                    (r.get("raw_text") or "") + " .\n " + (r.get("name") or "") + " .\n " + (r.get("description") or "")
+                    for r in s4_records
+                )
+            )
             _art_stub = {
-                "project_phases": step5_artifact.get("project_phases") or [],
-                "payment_milestones": step5_artifact.get("payment_milestones") or [],
-                "milestones": step5_artifact.get("milestones") or [],
-                "commitments": step5_artifact.get("commitments") or [],
-                "contextual_records": step5_artifact.get("contextual_records") or [],
+                "project_id": project_id,
+                "project_phases": step5_artifact.get("project_phases") or step4_artifact.get("project_phases") or [],
+                "payment_milestones": step5_artifact.get("payment_milestones") or step4_artifact.get("payment_milestones") or [],
+                "milestones": step5_artifact.get("milestones") or step4_artifact.get("milestones") or [],
+                "commitments": step5_artifact.get("commitments") or step4_artifact.get("commitments") or [],
+                "contextual_records": step5_artifact.get("contextual_records") or step4_artifact.get("contextual_records") or [],
                 "schedule_warnings": step5_artifact.get("schedule_warnings") or [],
+                "structured_records": s4_records,
+                "all_records": s4_records + s5_proposed,
+                "scope_items": s5_proposed,
+                "raw_text_corpus": _raw_corpus,
                 "contract_start_date": (
                     step5_artifact.get("contract_start_date")
                     or step5_artifact.get("timeline", {}).get("contract_start_date")

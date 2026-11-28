@@ -341,12 +341,37 @@ def run_onedrive_sync_job() -> None:
         logger.error("OneDrive sync job crashed: %s", exc)
 
 
+def run_stale_project_sweep_job() -> None:
+    """
+    Scheduled sweep for stale projects ('silence check').
+    Evaluates active projects against their latest MoM/progress date.
+    """
+    logger.info("Starting scheduled stale projects sweep...")
+    conn = None
+    try:
+        from services.leading_indicator_engine import LeadingIndicatorEngine
+        conn = get_db_connection()
+        cursor = conn.cursor(dictionary=True)
+        alerts = LeadingIndicatorEngine.evaluate_stale_projects(cursor)
+        conn.commit()
+        logger.info("Stale projects sweep completed. Generated %d alert(s).", len(alerts))
+    except Exception as e:
+        logger.error("Error during stale projects sweep: %s", e)
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def start_scheduler():
     """
     Starts the APScheduler background thread.
     Job 1: Daily follow-up reminders at 9:00 AM.
     Job 2: Google Drive sync — interval controlled by settings
     Job 3: Microsoft OneDrive sync — interval controlled by settings
+    Job 4: Stale project sweep (silence check) — daily at 08:00
     """
     from core.config import settings
 
@@ -391,9 +416,19 @@ def start_scheduler():
             replace_existing=True,
         )
 
+        # ── Job 4: Stale project sweep — daily at 08:00 ──────────────────
+        scheduler.add_job(
+            run_stale_project_sweep_job,
+            trigger='cron',
+            hour=8,
+            minute=0,
+            id='stale_project_sweep',
+            replace_existing=True,
+        )
+
         scheduler.start()
         logger.info(
-            "APScheduler started. Follow-up: 09:00 daily. "
+            "APScheduler started. Follow-up: 09:00 daily. Stale sweep: 08:00 daily. "
             "Drive sync: every %dm. OneDrive sync: every %dm.",
             total_minutes,
             od_total_minutes,

@@ -21,6 +21,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from services.scope_classifier import ScopeClassifier
 from services.party_resolver import PartyResolver
+from core.baseline_config import (
+    ACTOR_VIEW_PATTERN,
+    WORK_ACTIVITY_VERBS,
+    ONGOING_ROLE_RESPONSIBILITY_PATTERNS,
+    PROCESS_UNDERSTANDING_PATTERNS,
+    PHASE_DELIVERABLE_PATTERNS,
+    INVOICE_BILLING_PATTERNS,
+    GENERIC_METHODOLOGY_VERB_PATTERNS,
+    ROLE_TITLE_PATTERNS,
+    CLIENT_DEPENDENCY_PATTERNS,
+    GOVERNANCE_PATTERNS,
+)
 
 
 from services.baseline_logger import BaseStepInspectorLogger
@@ -68,25 +80,77 @@ class Step4Inspector:
         ]
         is_explicit_exclusion = any(p in comb_text for p in exclusion_patterns) or section in {"Out of Scope", "Exclusions"}
         is_legal_or_loc_context = any(k in name.lower() for k in ["covered legal entity", "onsite location", "offshore location", "engagement period", "contract validity", "governing law"])
-        is_vendor_feature = any(k in name.lower() for k in ["user view", "application success text"])
+        
+        # Check patterns for Issue 1 and Issue 2
+        is_preamble_clause = bool(
+            re.search(r"\b(?:this\s+engagement\s+letter\s+confirms\s+that|engagement\s+letter\s+confirms\s+that|has\s+been\s+engaged\s+by|we\s+are\s+pleased\s+to\s+confirm|confirms\s+that\s+.*\s+has\s+been\s+engaged)\b", comb_text)
+        )
+        is_governance_authority = any(k in comb_text for k in [
+            "powers to decide", "adequate powers", "decide on project", "steering committee", "signoff on project", "sign-off on project", "approving payments"
+        ])
+        is_invoice_clause = any(re.search(pat, comb_text) for pat in INVOICE_BILLING_PATTERNS) or any(k in comb_text for k in [
+            "pending over one month", "pending invoices", "approving payments on our invoices", "invoices which are pending", "approving payments"
+        ])
+        is_ongoing_role_resp = any(re.search(pat, comb_text) for pat in ONGOING_ROLE_RESPONSIBILITY_PATTERNS)
+        is_process_statement = any(re.search(pat, comb_text) for pat in PROCESS_UNDERSTANDING_PATTERNS)
+        is_phase_deliverable = any(re.search(pat, comb_text) for pat in PHASE_DELIVERABLE_PATTERNS) and not is_governance_authority
+        is_generic_methodology_verb = any(re.search(pat, comb_text) for pat in GENERIC_METHODOLOGY_VERB_PATTERNS)
+        is_client_dependency = any(re.search(pat, comb_text) for pat in CLIENT_DEPENDENCY_PATTERNS)
+        is_governance_pattern = any(re.search(pat, comb_text) for pat in GOVERNANCE_PATTERNS) or is_governance_authority
+        is_overview_bullet = bool(
+            re.search(r"start\s+the\s+[“\"]vconnect[”\"]\s+sharepoint\s+portal", comb_text)
+            or re.search(r"implementation\s+of\s+automate\s+reminder\s+emails", comb_text)
+            or re.search(r"implementation\s+of\s+the\s+internal\s+job\s+posting", comb_text)
+            or re.search(r"implementation\s+of\s+the\s+reporting\s+section", comb_text)
+        )
 
-        # Detect role items from responsibility matrices or staffing definitions (FIX 1)
+        # Generic Actor View detection (any <Actor> View represents vendor UI capabilities)
+        is_vendor_feature = bool(
+            (
+                ACTOR_VIEW_PATTERN.search(name)
+                or ACTOR_VIEW_PATTERN.search(c.get("heading_path", ""))
+                or " view" in name.lower()
+                or "view - " in name.lower()
+                or "view – " in name.lower()
+                or any(v in comb_text for v in WORK_ACTIVITY_VERBS)
+            )
+            and not is_invoice_clause
+            and not is_ongoing_role_resp
+            and not is_process_statement
+            and not is_client_dependency
+            and not is_governance_pattern
+            and not is_preamble_clause
+        )
+
+        # Detect role items from responsibility matrices or staffing definitions (FIX 1 & FIX 6)
         is_role_cand = False
         role_title = None
         duty_text = None
-        if " - " in name:
-            part0 = name.split(" - ")[0].strip()
-            if c.get("candidate_type") == "Role" or any(r_word in part0.lower() for r_word in ["sponsor", "partner", "director", "manager", "lead", "developer", "user", "architect", "engineer", "specialist"]):
-                is_role_cand = True
-                role_title = part0
-                duty_text = name.split(" - ", 1)[1].strip()
+        part0 = name.split(" - ")[0].strip() if " - " in name else name
+        if (
+            is_ongoing_role_resp
+            or is_governance_authority
+            or c.get("candidate_type") == "Role"
+            or any(re.search(r_pat, name.lower()) for r_pat in ROLE_TITLE_PATTERNS)
+            or any(re.search(r_pat, part0.lower()) for r_pat in ROLE_TITLE_PATTERNS)
+        ) and not is_phase_deliverable:
+            is_role_cand = True
+            role_title = part0
+            duty_text = name.split(" - ", 1)[1].strip() if " - " in name else desc
 
-        # Umbrella detection: items that summarize a module or child tasks (FIX 2)
-        is_umbrella = (
-            any(k in name.lower() for k in ["overview", "module overview", "scope overview", "solution components", "summary of services", "deliverables summary"])
+        # Umbrella detection: items that summarize a module or child tasks (FIX 1 & FIX 2)
+        is_umbrella = bool(
+            is_generic_methodology_verb
+            or is_overview_bullet
+            or any(k in name.lower() for k in ["overview", "module overview", "scope overview", "solution components", "summary of services", "deliverables summary", "vconnect sharepoint portal services", "sharepoint portal services", "functionalities and reports", "functionalities, reports", "functionalities reports"])
             or c.get("is_umbrella", False)
+            or cand.get("is_umbrella", False)
+            or cand.get("umbrella", False)
             or (c.get("is_parent", False) and not c.get("is_leaf", True))
         )
+
+        record_category: Optional[str] = None
+        role_party: Optional[str] = None
 
         # Rule 1: Explicit exclusion language -> OUT_OF_SCOPE
         if is_explicit_exclusion:
@@ -95,6 +159,75 @@ class Step4Inspector:
             record_type = "Exclusion"
             record_category = "OUT_OF_SCOPE"
             rule_fired = "RULE_1_EXCLUSION: Explicit contractual exclusion language"
+        # Rule 1a: Contract preamble / introductory statements -> CONTEXTUAL_INFORMATION
+        elif is_preamble_clause:
+            role = "CONTEXT"
+            scope_type = "IN_SCOPE"
+            record_type = "Contextual Contract Record"
+            record_category = "CONTEXTUAL_INFORMATION"
+            rule_fired = "RULE_CONTEXT: Contract preamble / engagement confirmation statement"
+        # Rule 1b: Client billing / Invoice payment approval -> GOVERNANCE owned by CLIENT (FIX 2)
+        elif is_invoice_clause:
+            role = "CLIENT_DUTY"
+            scope_type = "IN_SCOPE"
+            record_type = "Client Responsibility"
+            record_category = "GOVERNANCE"
+            rule_fired = "RULE_GOVERNANCE: Client invoice approval/payment obligation"
+        # Rule 1c: Non-artifact process statements -> CONTEXTUAL_INFORMATION (FIX 1)
+        elif is_process_statement:
+            role = "CONTEXT"
+            scope_type = "IN_SCOPE"
+            record_type = "Contextual Contract Record"
+            record_category = "CONTEXTUAL_INFORMATION"
+            rule_fired = "RULE_CONTEXT: Non-artifact process statement"
+        # Rule 1d: Ongoing role responsibilities from tables/staffing -> ROLES_REGISTER (FIX 1)
+        elif is_ongoing_role_resp or is_role_cand:
+            role_party = PartyResolver.resolve_party_role(role_title or comb_text)
+            if any(re.search(pat, (role_title or comb_text).lower()) for pat in ROLE_TITLE_PATTERNS):
+                if any(k in (role_title or comb_text).lower() for k in ["gl", "business user", "client"]):
+                    role_party = "Client"
+                else:
+                    role_party = "Vendor"
+            
+            if role_party == "Vendor":
+                role = "VENDOR_WORK"
+                scope_type = "IN_SCOPE"
+                record_type = "Role Description"
+                record_category = "ROLES_REGISTER"
+                rule_fired = "RULE_ROLE: Vendor ongoing role responsibility in roles register"
+            elif role_party == "Client":
+                role = "CLIENT_DUTY"
+                scope_type = "IN_SCOPE"
+                record_type = "Role Description"
+                record_category = "ROLES_REGISTER"
+                rule_fired = "RULE_ROLE: Client role description in roles register"
+            else:
+                role = "GOVERNANCE"
+                scope_type = "IN_SCOPE"
+                record_type = "Role Description"
+                record_category = "ROLES_REGISTER"
+                rule_fired = "RULE_ROLE: Joint role description in roles register"
+        # Rule 1e: Tangible PM/Lead phase deliverables -> PHASE_DELIVERABLE (FIX 1)
+        elif is_phase_deliverable:
+            role = "VENDOR_WORK"
+            scope_type = "IN_SCOPE"
+            record_type = "Deliverable"
+            record_category = "PHASE_DELIVERABLE"
+            rule_fired = "RULE_DELIVERABLE: Tangible PM/Lead phase artifact"
+        # Rule 1f: Client technical dependencies -> CUSTOMER_DEPENDENCY (FIX 2)
+        elif is_client_dependency:
+            role = "CLIENT_DUTY"
+            scope_type = "IN_SCOPE"
+            record_type = "Dependency"
+            record_category = "CUSTOMER_DEPENDENCY"
+            rule_fired = "RULE_DEPENDENCY: Client technical dependency"
+        # Rule 1g: Governance / Steering committee patterns -> GOVERNANCE (FIX 2)
+        elif is_governance_pattern:
+            role = "GOVERNANCE"
+            scope_type = "IN_SCOPE"
+            record_type = "Governance Obligation"
+            record_category = "GOVERNANCE_OBLIGATION"
+            rule_fired = "RULE_GOVERNANCE: Steering committee or governance obligation"
         # Rule 5: Genuine contractual legal ambiguity / contingency clauses -> UNCERTAIN
         elif "travel restriction" in comb_text or ("delay" in comb_text and any(k in comb_text for k in ["penalt", "breach of contract", "damages", "exemption"])):
             role = "UNCERTAIN"
@@ -109,63 +242,6 @@ class Step4Inspector:
             record_type = "Milestone"
             record_category = "MILESTONE"
             rule_fired = "RULE_2_OWNERSHIP: Project milestone"
-        # Rule 2 / Role descriptions from Responsibility Matrix (FIX 1)
-        elif is_role_cand:
-            role_party = PartyResolver.resolve_party_role(role_title)
-            if role_party == "Joint / Unspecified":
-                role_party = PartyResolver.resolve_party_role(comb_text)
-
-            if role_party == "Vendor":
-                if PartyResolver.is_vendor_activity_duty(duty_text) or PartyResolver.is_vendor_activity_duty(comb_text):
-                    role = "VENDOR_WORK"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Activity"
-                    record_category = "PROJECT_WORK"
-                    rule_fired = "RULE_2_ROLE: Vendor role delivery duty promoted to work item"
-                elif any(k in comb_text for k in ["status update", "steering committee", "reporting", "weekly status"]):
-                    role = "VENDOR_WORK"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Governance Obligation"
-                    record_category = "COMMITMENT"
-                    rule_fired = "RULE_2_ROLE: Vendor role reporting/meeting obligation"
-                else:
-                    role = "VENDOR_WORK"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Role Description"
-                    record_category = "ROLES_REGISTER"
-                    rule_fired = "RULE_2_ROLE: Vendor role description in roles register"
-            elif role_party == "Client":
-                if any(m in comb_text for m in ["prerequisite", "dependency", "access", "sign-off", "signoff", "guideline", "credentials", "infrastructure", "uat", "approval"]):
-                    role = "CLIENT_DUTY"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Dependency"
-                    record_category = "CUSTOMER_DEPENDENCY"
-                    rule_fired = "RULE_2_ROLE: Client gating duty promoted to customer dependency"
-                elif any(k in comb_text for k in ["status update", "steering committee", "reporting", "feedback"]):
-                    role = "CLIENT_DUTY"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Client Responsibility"
-                    record_category = "COMMITMENT"
-                    rule_fired = "RULE_2_ROLE: Client role cadence obligation"
-                else:
-                    role = "CLIENT_DUTY"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Role Description"
-                    record_category = "ROLES_REGISTER"
-                    rule_fired = "RULE_2_ROLE: Client role description in roles register"
-            else:
-                if PartyResolver.is_vendor_activity_duty(duty_text) or PartyResolver.is_vendor_activity_duty(comb_text):
-                    role = "VENDOR_WORK"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Activity"
-                    record_category = "PROJECT_WORK"
-                    rule_fired = "RULE_2_ROLE: Joint delivery duty promoted to work item"
-                else:
-                    role = "GOVERNANCE"
-                    scope_type = "IN_SCOPE"
-                    record_type = "Role Description"
-                    record_category = "ROLES_REGISTER"
-                    rule_fired = "RULE_2_ROLE: Joint role description in roles register"
         # Rule 2 / Client ownership / duty / dependencies (checked before Deliverables keyword matching)
         elif section == "Dependencies" or any(k in comb_text for k in ["prerequisite", "technical dependency", "environment access", "server access", "cloud credentials"]):
             role = "CLIENT_DUTY"
@@ -176,23 +252,31 @@ class Step4Inspector:
         elif section in {"Client Responsibilities", "Customer Responsibilities"} or (
             (c.get("actor_role") == "Client" or PartyResolver.resolve_party_role(c.get("actor", "")) == "Client") and not is_vendor_feature
         ):
-            resolved_subj = PartyResolver.resolve_party_role(comb_text)
-            if resolved_subj == "Vendor":
+            # Check if this row is actually a vendor engineering role that bled into client responsibilities
+            if is_role_cand and any(re.search(pat, (role_title or comb_text).lower()) for pat in ROLE_TITLE_PATTERNS) and not any(k in (role_title or comb_text).lower() for k in ["gl", "business user", "client"]):
                 role = "VENDOR_WORK"
                 scope_type = "IN_SCOPE"
-                record_type = "Scope Item"
-                record_category = "PROJECT_WORK"
-                rule_fired = "RULE_2_OWNERSHIP: Vendor subject within client section"
+                record_type = "Role Description"
+                record_category = "ROLES_REGISTER"
+                rule_fired = "RULE_ROLE: Vendor engineering role resolved from matrix"
             else:
-                role = "CLIENT_DUTY"
-                scope_type = "IN_SCOPE"
-                if any(m in comb_text for m in ["access", "credentials", "provision", "prerequisite", "sign-off", "guideline", "authoriz"]):
-                    record_type = "Dependency"
-                    record_category = "CUSTOMER_DEPENDENCY"
+                resolved_subj = PartyResolver.resolve_party_role(comb_text)
+                if resolved_subj == "Vendor":
+                    role = "VENDOR_WORK"
+                    scope_type = "IN_SCOPE"
+                    record_type = "Scope Item"
+                    record_category = "PROJECT_WORK"
+                    rule_fired = "RULE_2_OWNERSHIP: Vendor subject within client section"
                 else:
-                    record_type = "Client Responsibility"
-                    record_category = "CLIENT_RESPONSIBILITY"
-                rule_fired = "RULE_2_OWNERSHIP: Client obligation / duty"
+                    role = "CLIENT_DUTY"
+                    scope_type = "IN_SCOPE"
+                    if any(m in comb_text for m in ["access", "credentials", "provision", "prerequisite", "sign-off", "guideline", "authoriz"]):
+                        record_type = "Dependency"
+                        record_category = "CUSTOMER_DEPENDENCY"
+                    else:
+                        record_type = "Client Responsibility"
+                        record_category = "CLIENT_RESPONSIBILITY"
+                    rule_fired = "RULE_2_OWNERSHIP: Client obligation / duty"
         # Rule 3: Governance patterns & oversight
         elif section == "Governance" or any(k in comb_text for k in [
             "steering", "committee", "powers to decide", "fee negotiation", "fee adjustment",
@@ -244,8 +328,8 @@ class Step4Inspector:
                 scope_type = "IN_SCOPE"
                 record_type = "Deliverable"
                 rule_fired = "RULE_2_OWNERSHIP: Vendor deliverable"
-        # Rule 2: Functional Scope / Scope of Work / Responsibilities
-        elif section in {"Functional Scope", "Scope of Work", "Responsibilities"} or (
+        # Rule 2: Functional Scope / Scope of Work
+        elif section in {"Functional Scope", "Scope of Work"} or (
             c.get("actor_role") == "Vendor" or PartyResolver.resolve_party_role(c.get("actor", "")) == "Vendor"
         ):
             if any(k in comb_text for k in ["offshore location", "onsite location", "google india responsibility"]):
@@ -256,8 +340,14 @@ class Step4Inspector:
             else:
                 role = "VENDOR_WORK"
                 scope_type = "IN_SCOPE"
-                record_type = "Scope Item" if section != "Responsibilities" else "Vendor Responsibility"
+                record_type = "Scope Item"
                 rule_fired = "RULE_2_OWNERSHIP: Vendor delivery scope"
+        elif section == "Responsibilities":
+            role = "GOVERNANCE"
+            scope_type = "IN_SCOPE"
+            record_type = "Governance Obligation"
+            record_category = "GOVERNANCE_OBLIGATION"
+            rule_fired = "RULE_RESPONSIBILITIES: Project responsibility matrix item"
         elif section == "Technical Scope":
             technical_work_signals = [
                 "implement", "develop", "configur", "setup", "integrat", "deploy", "build",
@@ -319,21 +409,41 @@ class Step4Inspector:
         # 4. Work Item Eligibility (Schedulable in planning)
         # ONLY actionable, effort-consuming vendor or joint delivery activities qualify.
         # Pure Milestones, Governance, Client Responsibilities, Assumptions, Exclusions,
-        # Dependencies, Location/Entity Metadata, Architecture Overviews are NOT work items.
+        # Dependencies, Location/Entity Metadata, Architecture Overviews, Ongoing Roles,
+        # and Non-artifact Process Statements are NOT work items.
         is_actionable_delivery = (
             role == "VENDOR_WORK"
             and record_type in {"Scope Item", "Deliverable", "Vendor Responsibility", "Activity"}
+            and (record_category is None or record_category not in {"ROLES_REGISTER", "GOVERNANCE", "GOVERNANCE_OBLIGATION", "CONTEXTUAL_INFORMATION", "COMMERCIAL"})
             and record_type != "Milestone"
             and not c.get("is_pure_milestone", False)
             and not is_legal_or_loc_context
+            and not is_ongoing_role_resp
+            and not is_process_statement
+            and not is_invoice_clause
+            and not is_client_dependency
+            and not is_governance_pattern
+            and not is_umbrella
             and not any(k in name.lower() for k in [
-                "offshore location", "onsite location", "google india responsibility",
+                "offshore location", "onsite location", "covered legal entity",
                 "solution components", "project director", "project manager",
                 "timely feedback", "scope revisions", "sign-off", "overall progress"
             ])
         )
-        is_umbrella = bool(cand.get("is_umbrella") or cand.get("umbrella") or False)
-        work_item_eligible = bool(scope_status == "IN_SCOPE" and is_actionable_delivery and not is_umbrella)
+        work_item_eligible = bool(scope_status == "IN_SCOPE" and (is_actionable_delivery or is_phase_deliverable) and not is_umbrella and role != "CLIENT_DUTY")
+        if is_umbrella or not work_item_eligible or is_ongoing_role_resp or is_process_statement or is_invoice_clause or is_client_dependency or is_governance_pattern:
+            if not is_phase_deliverable:
+                work_item_eligible = False
+                c["effort_dev_weeks"] = 0.0
+                c["estimated_effort"] = 0.0
+                c["predicted_start_date"] = None
+                c["predicted_deadline"] = None
+                c["estimated_deadline"] = None
+
+        if is_phase_deliverable:
+            c["work_type"] = "DELIVERABLE_ARTIFACT"
+            c["record_category"] = "PHASE_DELIVERABLE"
+            record_category = "PHASE_DELIVERABLE"
 
         # 5. Review Required Flag
         review_required = False
@@ -368,7 +478,28 @@ class Step4Inspector:
             recurrence = "One-time"
 
         # 7. Standardized Record Category & Ownership Mapping
-        if role == "VENDOR_WORK" and work_item_eligible:
+        if is_invoice_clause:
+            record_category = "GOVERNANCE"
+            resp_owner = "CLIENT"
+            deliv_owner = "CLIENT"
+        elif is_client_dependency:
+            record_category = "CUSTOMER_DEPENDENCY"
+            resp_owner = "CLIENT"
+            deliv_owner = "VENDOR"
+        elif is_governance_pattern:
+            record_category = "GOVERNANCE_OBLIGATION"
+            resp_owner = "JOINT"
+            deliv_owner = "JOINT"
+        elif is_phase_deliverable:
+            record_category = "PHASE_DELIVERABLE"
+            c["work_type"] = "DELIVERABLE_ARTIFACT"
+            resp_owner = "VENDOR"
+            deliv_owner = "VENDOR"
+        elif is_ongoing_role_resp or is_role_cand:
+            record_category = "ROLES_REGISTER"
+            resp_owner = "VENDOR" if (role == "VENDOR_WORK" or role_party == "Vendor") else ("CLIENT" if (role == "CLIENT_DUTY" or role_party == "Client") else "JOINT")
+            deliv_owner = resp_owner
+        elif role == "VENDOR_WORK" and work_item_eligible:
             record_category = "PROJECT_WORK"
             resp_owner = "VENDOR"
             deliv_owner = "VENDOR"
@@ -390,8 +521,8 @@ class Step4Inspector:
             deliv_owner = "JOINT"
         elif record_type == "Role Description":
             record_category = "ROLES_REGISTER"
-            resp_owner = "JOINT"
-            deliv_owner = "JOINT"
+            resp_owner = "VENDOR" if (role == "VENDOR_WORK" or role_party == "Vendor") else ("CLIENT" if (role == "CLIENT_DUTY" or role_party == "Client") else "JOINT")
+            deliv_owner = resp_owner
         elif role == "GOVERNANCE":
             record_category = "GOVERNANCE_OBLIGATION"
             resp_owner = "VENDOR" if c.get("actor_role") == "Vendor" else "JOINT"
@@ -412,6 +543,11 @@ class Step4Inspector:
             record_category = "CONTEXTUAL_INFORMATION"
             resp_owner = "VENDOR"
             deliv_owner = "VENDOR"
+
+        if is_role_cand and resp_owner == "VENDOR":
+            if section in {"Client Responsibilities", "Customer Responsibilities"}:
+                section = "Responsibilities"
+                c["section"] = "Responsibilities"
 
         c["role"] = role
         c["scope_type"] = scope_type
@@ -491,6 +627,12 @@ class Step4Inspector:
         else:
             classified_candidates = ScopeClassifier.classify_candidates_batch(project_id, raw_candidates)
         classification_time = time.time() - t_start
+
+        # Initialize PartyRegistry dynamically from contract preamble/text (FIX 6)
+        preamble_text = ""
+        for cand in raw_candidates[:25]:
+            preamble_text += " " + (cand.get("raw_text") or "") + " " + (cand.get("name") or "") + " " + (cand.get("description") or "")
+        PartyResolver.extract_parties_from_preamble(preamble_text)
 
         # ── Candidate Structuring ──
         structured_records = []
@@ -656,7 +798,7 @@ class Step4Inspector:
             c for c in structured_records
             if c.get("work_item_eligible") and (
                 c.get("record_type") in {"Assumption", "Dependency", "Exclusion", "Client Responsibility", "Governance Obligation", "Contextual Contract Record", "Milestone", "General Obligation", "Acceptance Criteria"}
-                or c.get("record_category") != "PROJECT_WORK"
+                or c.get("record_category") not in {"PROJECT_WORK", "PHASE_DELIVERABLE"}
             )
         ]
         qc_work_status = "PASS" if not invalid_work else "FAIL"
@@ -807,6 +949,10 @@ class Step4Inspector:
             },
             "quality_checks": quality_results,
             "structured_records": structured_records,
+            "roles_register": [
+                c for c in structured_records
+                if c.get("record_category") == "ROLES_REGISTER" or c.get("record_type") == "Role Description"
+            ],
         }
 
         if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):

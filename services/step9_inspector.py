@@ -286,16 +286,17 @@ class Step9Inspector:
             is_exclusion = (
                 item_role == "EXCLUSION"
                 or scope_type == "OUT_OF_SCOPE"
-                or any(k in comb for k in ("out of scope", "not included", "will be treated as a change request", "google will not be responsible", "not responsible for", "exclusion"))
+                or any(k in comb for k in ("out of scope", "not included", "will be treated as a change request", "will not be responsible", "not responsible for", "exclusion"))
             )
             is_context = (
                 item_role == "CONTEXT"
-                or any(k in name.lower() for k in ("covered legal entity", "onsite location", "engagement period", "contract validity"))
+                or any(k in name.lower() for k in ("covered legal entity", "onsite location", "offshore location", "engagement period", "contract validity"))
             )
             is_vendor_feature = (
                 item_role == "VENDOR_WORK"
                 or item.get("work_item_eligible", False)
-                or any(k in name.lower() for k in ("application success text", "user view"))
+                or bool(re.search(r"^[A-Za-z0-9\s/]+?\s+View\b", name, re.IGNORECASE))
+                or any(k in name.lower() for k in ("application success text", "view - ", "view – "))
             )
 
             if is_exclusion:

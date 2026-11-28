@@ -30,7 +30,15 @@ Output MUST be a valid JSON object matching this schema exactly:
 # ==========================================
 # RECONCILIATION AGENT PROMPTS
 # ==========================================
-def get_reconciliation_draft_prompt(procedural_rules: str, item_type: str, item_desc: str, item_evidence: str, baseline_evidence: str) -> str:
+def get_reconciliation_draft_prompt(
+    procedural_rules: str,
+    item_type: str,
+    item_desc: str,
+    item_evidence: str,
+    baseline_evidence: str,
+    plan_context: str = "",
+) -> str:
+    plan_section = f"\nStructured Project Plan Context (Schedule & Dependencies):\n{plan_context}\n" if plan_context else ""
     return f"""You are an expert contract risk evaluator for professional services engagements.
 
 Evaluate the following item against the project baseline and context.
@@ -46,7 +54,7 @@ Evidence Text from Document:
 
 Baseline Evidence (from contract/EL/IFA):
 {baseline_evidence}
-
+{plan_section}
 Your task:
 1. Determine if this item is within the original project scope or is a deviation. If baseline evidence contradicts itself (e.g. an original EL vs an Addendum), you MUST prioritize the information from the most recent/latest document source.
 2. Classify the risk category
@@ -87,7 +95,13 @@ Rules:
 - "confidence" MUST be a float between 0.0 and 1.0.
 """
 
-def get_reconciliation_verify_prompt(procedural_rules: str, draft: str, baseline_evidence: str) -> str:
+def get_reconciliation_verify_prompt(
+    procedural_rules: str,
+    draft: str,
+    baseline_evidence: str,
+    plan_context: str = "",
+) -> str:
+    plan_section = f"\nStructured Project Plan Context:\n{plan_context}\n" if plan_context else ""
     return f"""Review this draft risk assessment for accuracy and consistency.
 
 Rules:
@@ -98,7 +112,7 @@ Draft Assessment:
 
 Baseline Evidence:
 {baseline_evidence}
-
+{plan_section}
 Verification checklist:
 1. If "is_out_of_scope" is true, does the description cite specific missing scope evidence?
 2. Is the risk_score consistent with the risk_level? (0-20=LOW, 21-40=MEDIUM, 41-70=HIGH, 71-100=CRITICAL)

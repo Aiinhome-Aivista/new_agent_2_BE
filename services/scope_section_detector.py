@@ -50,23 +50,7 @@ class ScopeSectionDetector:
                 re.MULTILINE,
             ),
         ),
-        # 2. CLIENT RESPONSIBILITIES — checked before generic Responsibilities
-        (
-            "Client Responsibilities",
-            re.compile(
-                r"(?i)(?:^|[\s#\*\-])"
-                r"(?:"
-                r"client\s+(?:responsibilit(?:y|ies)|obligations?|prerequisites?)"
-                r"|customer\s+(?:responsibilit(?:y|ies)|obligations?)"
-                r"|responsibilit(?:y|ies):\s*(?:client|customer|your|[a-z0-9_\-]+)"
-                r"|(?:client|customer|your|[a-z0-9_\-]+)\s+responsibilit(?:y|ies)"
-                r"|client\s+(?:inputs?|dependencies|will\s+provide)"
-                r"|client\s+obligations"
-                r")",
-                re.MULTILINE,
-            ),
-        ),
-        # 3. RESPONSIBILITIES / ROLES
+        # 2. RESPONSIBILITIES / ROLES (Checked before pure Client Responsibilities so joint matrices are not misclassified)
         (
             "Responsibilities",
             re.compile(
@@ -80,8 +64,22 @@ class ScopeSectionDetector:
                 r"|vendor\s+responsibilit(?:y|ies)"
                 r"|description\s+of\s+responsibilities"
                 r"|responsibilit(?:y|ies):?\s*(?:our|vendor|service\s+provider|consultant|[a-z0-9_\s]+)"
-                r"|responsibilit(?:y|ies)\b"
                 r"|appendix\s*[\-\–\—\s\ufffd]*1\b"
+                r")",
+                re.MULTILINE,
+            ),
+        ),
+        # 3. CLIENT RESPONSIBILITIES — pure client duties (excluding joint responsibility matrices)
+        (
+            "Client Responsibilities",
+            re.compile(
+                r"(?i)(?:^|[\s#\*\-])"
+                r"(?:"
+                r"(?!.*matrix)(?:client|customer)\s+(?:responsibilit(?:y|ies)|obligations?|prerequisites?)"
+                r"|responsibilit(?:y|ies):\s*(?:client|customer|your)"
+                r"|(?:client|customer|your)\s+responsibilit(?:y|ies)"
+                r"|client\s+(?:inputs?|dependencies|will\s+provide)"
+                r"|client\s+obligations"
                 r")",
                 re.MULTILINE,
             ),

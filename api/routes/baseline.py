@@ -2136,6 +2136,7 @@ def get_final_baseline(
     project_id: int,
     document_id: Optional[int] = Query(None),
     run_id: Optional[str] = Query(None),
+    include_audit: bool = Query(False),
     current_user: dict = Depends(get_current_user),
     db: mysql.connector.connection.MySQLConnection = Depends(get_db)
 ):
@@ -2192,11 +2193,75 @@ def get_final_baseline(
             "error": str(dbe)
         }
 
+    if not include_audit:
+        from core.dtos import to_lean_baseline_ui_dto
+        data_to_return = to_lean_baseline_ui_dto(artifact, project_id=project_id)
+    else:
+        data_to_return = artifact
+
     return {
         "success": True,
         "status": "READY",
-        "data": artifact
+        "data": data_to_return
     }
+
+
+@router.get("/registers")
+def get_baseline_registers(
+    project_id: int,
+    tab: str = Query("roles", regex="^(roles|governance|client_responsibilities|risks)$"),
+    current_user: dict = Depends(get_current_user),
+    db: mysql.connector.connection.MySQLConnection = Depends(get_db)
+):
+    verify_project_access(project_id, current_user, db)
+    from services.final_baseline_service import FinalBaselineService
+    res = FinalBaselineService.load_validated_final_baseline(project_id=project_id)
+    artifact = res.get("artifact") or {}
+
+    if tab == "roles":
+        raw_roles = artifact.get("roles_register") or []
+        grouped_roles: Dict[str, List[Dict[str, Any]]] = {}
+        for r in raw_roles:
+            role_name = r.get("role_title") or r.get("name") or "Team Member"
+            grouped_roles.setdefault(role_name, []).append({
+                "candidate_id": r.get("candidate_id"),
+                "duty": r.get("duty") or r.get("description") or r.get("name"),
+                "party": r.get("party") or r.get("responsibility_owner") or "VENDOR",
+                "source_locator": r.get("source_locator"),
+                "source_quotation": r.get("source_quotation") or r.get("evidence_text"),
+            })
+        return {
+            "success": True,
+            "tab": "roles",
+            "count": len(raw_roles),
+            "grouped_roles": grouped_roles,
+            "roles": raw_roles
+        }
+    elif tab == "governance":
+        gov_items = artifact.get("governance_obligations") or []
+        return {
+            "success": True,
+            "tab": "governance",
+            "count": len(gov_items),
+            "data": gov_items
+        }
+    elif tab == "client_responsibilities":
+        cr_items = artifact.get("client_responsibilities") or []
+        return {
+            "success": True,
+            "tab": "client_responsibilities",
+            "count": len(cr_items),
+            "data": cr_items
+        }
+    elif tab == "risks":
+        risk_items = artifact.get("contractual_risks") or []
+        return {
+            "success": True,
+            "tab": "risks",
+            "count": len(risk_items),
+            "data": risk_items
+        }
+    return {"success": False, "message": f"Unknown tab: {tab}"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2302,6 +2367,73 @@ def resolve_hitl_timeline_contradiction(
         hitl_conflict["planning_assumption"] = "Proceeding provisionally; alerts track against stricter milestone dates."
 
     hitl_conflict["warning_tag"] = warning_tag
+
+    # ── FIX 1: Apply human decision to baseline artifact and update plan ──
+    from services.final_baseline_service import FinalBaselineService
+    from services.timeline_contradiction_detector import apply_timeline_scenario
+    from services.project_plan_service import ProjectPlanService
+
+    updated_art = None
+    try:
+        art_res = FinalBaselineService.load_validated_final_baseline(project_id=project_id)
+        if art_res.get("status") in ("READY", "SUCCESS", "PROVISIONAL", "BLOCKED") and art_res.get("artifact"):
+            raw_art = art_res["artifact"]
+            updated_art = apply_timeline_scenario(
+                artifact=raw_art,
+                resolution=norm_resolution,
+                notes=payload.notes or "",
+                user_id=current_user.get("id"),
+            )
+            FinalBaselineService.save_atomic_and_verify(updated_art)
+    except Exception as art_err:
+        print(f"[HITL Resolve] Artifact update warning: {art_err}")
+
+    # Update scope_items with the chosen scenario's predicted dates
+    if updated_art:
+        wis = updated_art.get("work_items") or updated_art.get("scope_items") or []
+        for wi in wis:
+            p_start = wi.get("planned_start") or wi.get("predicted_start_date") or wi.get("start_date")
+            p_end = wi.get("planned_end") or wi.get("predicted_deadline") or wi.get("estimated_deadline") or wi.get("deadline")
+            prov = wi.get("date_provenance") or "PHASE_WINDOW"
+            try:
+                cur.execute(
+                    """
+                    UPDATE scope_items 
+                    SET estimated_start_date = %s,
+                        estimated_deadline = %s,
+                        date_provenance = %s
+                    WHERE baseline_id = %s AND (id = %s OR name = %s)
+                    """,
+                    (
+                        str(p_start)[:10] if p_start else None,
+                        str(p_end)[:10] if p_end else None,
+                        prov,
+                        baseline_id,
+                        wi.get("id") or 0,
+                        wi.get("name") or "",
+                    )
+                )
+            except Exception:
+                pass
+
+        # Create new plan version in project_plans table
+        try:
+            ProjectPlanService._ensure_tables(db)
+            cur.execute(
+                "SELECT COALESCE(MAX(version), 0) + 1 AS next_ver FROM project_plans WHERE project_id = %s",
+                (project_id,)
+            )
+            ver_row = cur.fetchone()
+            next_ver = ver_row["next_ver"] if ver_row else 1
+            cur.execute(
+                """
+                INSERT INTO project_plans (project_id, baseline_id, version, status, is_provisional, plan_data)
+                VALUES (%s, %s, %s, 'PROVISIONAL', 1, %s)
+                """,
+                (project_id, baseline_id, next_ver, _json.dumps(updated_art, default=str))
+            )
+        except Exception as plan_ex:
+            print(f"[HITL Resolve] project_plans insert warning: {plan_ex}")
 
     # Persist resolution and clear HITL block
     cur.execute(

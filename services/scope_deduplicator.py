@@ -59,6 +59,10 @@ class ScopeDeduplicator:
         # Milestones, Deliverables, and Responsibilities MUST NOT cross-merge
         if "MILESTONE" in t_a or "MILESTONE" in t_b:
             return t_a == t_b
+        # Allow deliverable, vendor responsibility, and scope item records for phase deliverables to merge
+        delivery_types = {"DELIVERABLE", "PHASE_DELIVERABLE", "VENDOR RESPONSIBILITY", "SCOPE ITEM", "FUNCTIONAL REQUIREMENT"}
+        if t_a in delivery_types and t_b in delivery_types:
+            return True
         if "DELIVERABLE" in t_a or "DELIVERABLE" in t_b:
             return t_a == t_b
         if "RESPONSIBILITY" in t_a or "RESPONSIBILITY" in t_b:
@@ -160,6 +164,26 @@ class ScopeDeduplicator:
             exist_dates = set(re.findall(r"\b\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s+\d{4}\b", exist_desc))
             if cand_dates and exist_dates and cand_dates != exist_dates:
                 return False, f"Conflicting milestone dates: {cand_dates} vs {exist_dates}", 0.0
+
+        # 3b. Core phase deliverable stem matching (cross-section deliverable deduplication)
+        CORE_DELIVERABLE_PATTERNS = [
+            (re.compile(r"\bdata\s+models?\b"), "data model"),
+            (re.compile(r"\b(?:user\s+)?training\s+materials?\b"), "training materials"),
+            (re.compile(r"\b(?:detailed\s+)?(?:work|project)\s+plans?\b"), "work plan"),
+            (re.compile(r"\b(?:testing|test)\s+strategy\b"), "testing strategy"),
+            (re.compile(r"\bcutover\s+plans?\b"), "cutover plan"),
+            (re.compile(r"\brequirements?\s+list\b"), "requirements list"),
+        ]
+        cand_core_stem = None
+        exist_core_stem = None
+        for pat, stem in CORE_DELIVERABLE_PATTERNS:
+            if pat.search(cand_name_lower):
+                cand_core_stem = stem
+            if pat.search(exist_name_lower):
+                exist_core_stem = stem
+
+        if cand_core_stem and exist_core_stem and cand_core_stem == exist_core_stem:
+            return True, f"Cross-section deliverable consolidation on core stem '{cand_core_stem}'", 0.95
 
         # 4. Action conflict check
         cand_action = (candidate.get("action") or "").lower()

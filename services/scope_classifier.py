@@ -1,6 +1,8 @@
 import json
+import re
 from services.llm_service import LLMService
 import difflib
+from core.baseline_config import INVOICE_BILLING_PATTERNS
 
 class ScopeClassifier:
     """
@@ -82,11 +84,14 @@ class ScopeClassifier:
         # Unambiguous In-Scope sections
         if cand_section in cls.IN_SCOPE_SECTIONS:
             cand_text = f"{candidate.get('name', '')} {candidate.get('description', '')}".lower()
-            # If explicit exclusion signals exist, do not classify deterministically
+            # If explicit exclusion or client invoice billing signals exist, do not classify deterministically
             has_exclusion = any(sig in cand_text for sig in [
                 "not included", "excluded", "out of scope", "outside the scope",
             ])
-            if not has_exclusion:
+            has_invoice = any(re.search(pat, cand_text) for pat in INVOICE_BILLING_PATTERNS) or any(k in cand_text for k in ["pending over one month", "pending invoices", "approving payments"])
+            has_preamble = bool(re.search(r"\b(?:this\s+engagement\s+letter\s+confirms\s+that|engagement\s+letter\s+confirms\s+that|has\s+been\s+engaged\s+by|we\s+are\s+pleased\s+to\s+confirm)\b", cand_text))
+            has_gov_authority = any(k in cand_text for k in ["powers to decide", "adequate powers", "decide on project", "steering committee", "signoff on project", "approving payments"])
+            if not has_exclusion and not has_invoice and not has_preamble and not has_gov_authority:
                 c = dict(candidate)
                 c["scope_type"] = "IN_SCOPE"
                 c["confidence"] = 1.0

@@ -52,7 +52,7 @@ class Step5Inspector:
     """
 
     VALID_SCOPE_TYPES = {"IN_SCOPE", "OUT_OF_SCOPE", "UNCERTAIN"}
-    VALID_CATEGORIES = {"FUNCTIONAL", "TECHNICAL", "DELIVERABLE", "OUT_OF_SCOPE", "MILESTONE"}
+    VALID_CATEGORIES = {"FUNCTIONAL", "TECHNICAL", "DELIVERABLE", "OUT_OF_SCOPE", "MILESTONE", "PHASE_DELIVERABLE"}
     VALID_COMPLETION_STATUSES = {"ACTIVE", "COMPLETED", "CANCELLED", "PENDING_REVIEW"}
 
     @classmethod
@@ -71,7 +71,9 @@ class Step5Inspector:
         if raw_category and raw_category in cls.VALID_CATEGORIES:
             return raw_category
         raw_rec_type = (record_type or "").upper()
-        if "DELIVERABLE" in raw_rec_type or section == "Deliverables":
+        if "PHASE_DELIVERABLE" in raw_rec_type or raw_category == "PHASE_DELIVERABLE":
+            return "PHASE_DELIVERABLE"
+        elif "DELIVERABLE" in raw_rec_type or section == "Deliverables":
             return "DELIVERABLE"
         elif "MILESTONE" in raw_rec_type or is_pure_milestone:
             return "MILESTONE"

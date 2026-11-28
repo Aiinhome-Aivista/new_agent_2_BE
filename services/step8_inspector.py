@@ -598,33 +598,36 @@ class Step8Inspector:
             })
             curr_phase_start = p_end
 
-        # Check TIMELINE_CONFLICT: if derived boundary and a contract/milestone date differ by > tolerance
-        tolerance_days = 7
-        for d_phase in derived_project_phases:
-            p_name_l = d_phase["phase_name"].lower()
-            p_end_dt = datetime.strptime(d_phase["end_date"], "%Y-%m-%d").date()
-            for m in sorted_milestones:
-                m_dt_str = m.get("planned_date")
-                if not m_dt_str:
-                    continue
-                try:
-                    m_dt = datetime.strptime(m_dt_str, "%Y-%m-%d").date()
-                except Exception:
-                    continue
-                m_name_l = m.get("name", "").lower()
-                if ("uat" in p_name_l and "uat" in m_name_l) or ("implement" in p_name_l and "implement" in m_name_l):
-                    delta = abs((p_end_dt - m_dt).days)
-                    if delta > tolerance_days:
-                        conflicts.append({
-                            "conflict_type": "TIMELINE_CONFLICT",
-                            "severity": "HIGH",
-                            "phase_name": d_phase["phase_name"],
-                            "derived_end_date": d_phase["end_date"],
-                            "contract_milestone_date": m_dt_str,
-                            "delta_days": delta,
-                            "tolerance_days": tolerance_days,
-                            "rationale": f"Derived phase boundary for '{d_phase['phase_name']}' ({d_phase['end_date']}) differs from contractual milestone '{m.get('name')}' ({m_dt_str}) by {delta} days (> tolerance {tolerance_days} days). Hard contractual date takes precedence; PM approval required.",
-                        })
+        # Check TIMELINE_CONFLICT (FIX 3: Emit ONE TIMELINE_CONFLICT warning using shared detector)
+        has_timeline_conflict = any(c.get("conflict_type") == "TIMELINE_CONFLICT" for c in conflicts)
+        if not has_timeline_conflict:
+            try:
+                from services.timeline_contradiction_detector import detect as _detect_tc
+                tc_res = _detect_tc({
+                    "project_id": project_id,
+                    "project_phases": derived_project_phases,
+                    "milestones": sorted_milestones,
+                    "payment_milestones": payment_table_milestones,
+                    "contract_start_date": contract_start_str,
+                    "structured_records": structured_records,
+                    "all_records": structured_records,
+                })
+                if tc_res.get("has_contradiction"):
+                    derived_gl = tc_res.get("scenarios", {}).get("derived_dates", {}).get("go_live") or (derived_project_phases[1]["end_date"] if len(derived_project_phases) > 1 else derived_project_phases[-1]["end_date"])
+                    earliest_bill = tc_res.get("earliest_milestone_date")
+                    conflicts.append({
+                        "conflict_type": "TIMELINE_CONFLICT",
+                        "severity": "CRITICAL" if tc_res.get("severity") == "CRITICAL" else "HIGH",
+                        "derived_end_date": derived_gl,
+                        "contract_milestone_date": earliest_bill,
+                        "delta_days": tc_res.get("gap_days", 0),
+                        "tolerance_days": 3,
+                        "rationale": tc_res.get("explanation"),
+                        "is_contractual_conflict": True,
+                        "hitl_payload": tc_res,
+                    })
+            except Exception as _tc_err:
+                logger.log(f"  [WARN] Timeline contradiction check in Step 8 skipped: {_tc_err}")
 
         # ── 5. Construct Step 8 Artifact ──
         total_duration = time.time() - t_start

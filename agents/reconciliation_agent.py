@@ -1,3 +1,4 @@
+import re
 from services.llm_service import LLMService
 from tools.mcp_tools import MCPTools
 
@@ -20,28 +21,73 @@ class ReconciliationAgent:
         # 1. Get Project Context
         context = MCPTools.get_project_context(project_id)
         
-        # 2. Search Baseline Evidence
-        query = item.get("activity_name", item.get("request_name", item.get("blocker_name", item.get("action_name", item.get("decision", item.get("risk_name", ""))))))
-        evidence = MCPTools.search_baseline(project_id, query)
+        # 2. Search Baseline Evidence with robust query fallback
+        query = (
+            item.get("activity_name")
+            or item.get("request_name")
+            or item.get("blocker_name")
+            or item.get("action_name")
+            or item.get("decision")
+            or item.get("risk_name")
+            or item.get("name")
+            or item.get("title")
+            or item.get("canonical_title")
+            or item.get("activity")
+            or ""
+        )
+        evidence = MCPTools.search_baseline(project_id, query) if query else []
         
         evidence_text = "\n".join([
             f"- [Source: {e.get('metadata', {}).get('document_name', 'Unknown Document')}] {e['text']} (Score: {e.get('rerank_score', e.get('score', 0)):.2f})"
             for e in evidence
         ])
+
+        # 2b. Fetch Structured Plan Context (Planned Dates, Work Items, Milestones, Client Dependencies)
+        plan_context_text = ""
+        try:
+            from services.project_plan_service import ProjectPlanService
+            plan_res = ProjectPlanService.get_latest_plan(None, project_id)
+            plan = plan_res.get("plan") or {}
+            plan_parts = []
+            if plan.get("contract"):
+                c = plan["contract"]
+                plan_parts.append(f"Contract window: {c.get('start_date')} to {c.get('end_date')}")
+            if plan.get("work_items"):
+                q_words = set(query.lower().split())
+                matching_wis = [
+                    w for w in plan["work_items"]
+                    if any(t in w.get("name", "").lower() for t in q_words if len(t) > 3)
+                ]
+                if matching_wis:
+                    wi_lines = [
+                        f"- {w.get('name')} (Planned: {w.get('planned_start')} to {w.get('planned_end')}, status: {w.get('status')})"
+                        for w in matching_wis[:3]
+                    ]
+                    plan_parts.append("Matched Baseline Work Items:\n" + "\n".join(wi_lines))
+            if plan.get("milestones"):
+                ms_lines = [f"- {m.get('name')} (Target: {m.get('target_date')})" for m in plan["milestones"][:3]]
+                plan_parts.append("Key Milestones:\n" + "\n".join(ms_lines))
+            if plan.get("client_dependencies"):
+                dep_lines = [f"- {d.get('name')} (Required by: {d.get('required_by')}, status: {d.get('status')})" for d in plan["client_dependencies"][:3]]
+                plan_parts.append("Client Dependencies:\n" + "\n".join(dep_lines))
+            if plan_parts:
+                plan_context_text = "\n\n".join(plan_parts)
+        except Exception:
+            plan_context_text = ""
         # 3. Build item description for the LLM
         item_desc = ""
         if item_type == "ACTIVITY":
-            item_desc = f"Activity: {item.get('activity_name', 'Unknown')}\nDescription: {item.get('description', '')}\nStatus: {item.get('activity_status', 'UNKNOWN')}\nRequested By: {item.get('requested_by', 'N/A')}\nOwner: {item.get('owner', 'N/A')}"
+            item_desc = f"Activity: {item.get('activity_name') or item.get('name', 'Unknown')}\nDescription: {item.get('description', '')}\nStatus: {item.get('activity_status', 'UNKNOWN')}\nRequested By: {item.get('requested_by', 'N/A')}\nOwner: {item.get('owner', 'N/A')}"
         elif item_type == "NEW_REQUEST":
-            item_desc = f"New Request: {item.get('request_name', 'Unknown')}\nDescription: {item.get('description', '')}\nRequested By: {item.get('requested_by', 'N/A')}"
+            item_desc = f"New Request: {item.get('request_name') or item.get('name', 'Unknown')}\nDescription: {item.get('description', '')}\nRequested By: {item.get('requested_by', 'N/A')}"
         elif item_type == "BLOCKER":
-            item_desc = f"Blocker: {item.get('blocker_name', 'Unknown')}\nDescription: {item.get('description', '')}\nAffected Activity: {item.get('affected_activity', 'N/A')}\nSeverity: {item.get('severity', 'N/A')}"
+            item_desc = f"Blocker: {item.get('blocker_name') or item.get('name', 'Unknown')}\nDescription: {item.get('description', '')}\nAffected Activity: {item.get('affected_activity', 'N/A')}\nSeverity: {item.get('severity', 'N/A')}"
         elif item_type == "ACTION_ITEM":
-            item_desc = f"Action Item: {item.get('action_name', 'Unknown')}\nAssigned To: {item.get('assigned_to', 'N/A')}\nDue Date: {item.get('due_date', 'N/A')}\nStatus: {item.get('status', 'PENDING')}"
+            item_desc = f"Action Item: {item.get('action_name') or item.get('name', 'Unknown')}\nAssigned To: {item.get('assigned_to', 'N/A')}\nDue Date: {item.get('due_date', 'N/A')}\nStatus: {item.get('status', 'PENDING')}"
         elif item_type == "DECISION":
-            item_desc = f"Decision: {item.get('decision', 'Unknown')}\nDecided By: {item.get('decided_by', 'N/A')}\nImpact: {item.get('impact', 'N/A')}"
+            item_desc = f"Decision: {item.get('decision') or item.get('name', 'Unknown')}\nDecided By: {item.get('decided_by', 'N/A')}\nImpact: {item.get('impact', 'N/A')}"
         elif item_type == "RISK_MENTIONED":
-            item_desc = f"Risk: {item.get('risk_name', 'Unknown')}\nDescription: {item.get('description', '')}\nLikelihood: {item.get('likelihood', 'N/A')}\nImpact: {item.get('impact', 'N/A')}"
+            item_desc = f"Risk: {item.get('risk_name') or item.get('name', 'Unknown')}\nDescription: {item.get('description', '')}\nLikelihood: {item.get('likelihood', 'N/A')}\nImpact: {item.get('impact', 'N/A')}"
         else:
             item_desc = str(item)
 
@@ -52,7 +98,8 @@ class ReconciliationAgent:
             item_type=item_type,
             item_desc=item_desc,
             item_evidence=item.get("evidence_text", "N/A"),
-            baseline_evidence=evidence_text if evidence_text.strip() else "No direct baseline evidence found for this item."
+            baseline_evidence=evidence_text if evidence_text.strip() else "No direct baseline evidence found for this item.",
+            plan_context=plan_context_text,
         )
         draft = LLMService.generate_json(draft_prompt)
         
@@ -61,12 +108,25 @@ class ReconciliationAgent:
         verify_prompt = get_reconciliation_verify_prompt(
             procedural_rules=context.get("procedural_rules", ""),
             draft=draft,
-            baseline_evidence=evidence_text if evidence_text.strip() else "No baseline evidence found."
+            baseline_evidence=evidence_text if evidence_text.strip() else "No baseline evidence found.",
+            plan_context=plan_context_text,
         )
         finalized = LLMService.generate_json(verify_prompt)
         
-        # 6. Post-process: enforce consistency between risk_score and risk_level
-        score = int(finalized.get("risk_score", 0))
+        # 6. Post-process: defensively parse and clamp risk_score, enforce consistency with risk_level
+        raw_score = finalized.get("risk_score")
+        try:
+            if raw_score is None:
+                score = 0
+            elif isinstance(raw_score, (int, float)):
+                score = int(raw_score)
+            else:
+                digits = re.findall(r"\d+", str(raw_score))
+                score = int(digits[0]) if digits else 0
+        except Exception:
+            score = 0
+        score = max(0, min(100, score))
+
         if score <= 20:
             finalized["risk_level"] = "LOW"
         elif score <= 40:

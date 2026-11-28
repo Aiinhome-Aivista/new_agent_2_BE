@@ -325,6 +325,13 @@ class FinalBaselineService:
             )
             date_evidence.append(ev_rec)
 
+        # Ensure verified contract start, end, and support records are present in date_evidence
+        seen_events = {d.get("event_name") for d in date_evidence}
+        for rec in [contract_start_record, contract_end_record, support_end_record]:
+            if rec.get("event_name") not in seen_events and rec.get("normalized_date"):
+                date_evidence.append(rec)
+                seen_events.add(rec.get("event_name"))
+
         # Mandatory evidence validation check:
         # Both contract start and contract end must have verified verbatim evidence
         mandatory_evidence_unverified = not (
@@ -391,20 +398,33 @@ class FinalBaselineService:
             deps = item.get("dependencies") or []
             m_ids = item.get("milestone_ids") or []
             complexity = item.get("complexity") or s4_item.get("complexity") or "MEDIUM"
-            effort = item.get("estimated_effort") or item.get("effort_dev_weeks") or (0.5 if complexity == "SIMPLE" else (2.0 if complexity == "COMPLEX" else 1.0))
+            from core.baseline_config import RECALIBRATED_EFFORT_WEIGHTS
+            default_effort = RECALIBRATED_EFFORT_WEIGHTS.get(complexity, 0.65)
+            effort = float(item.get("effort_dev_weeks") or item.get("estimated_effort_dev_weeks") or item.get("estimated_effort") or s4_item.get("estimated_effort_likely") or default_effort)
 
             pred_start = item.get("predicted_start_date") or item.get("estimated_start_date") or contract_start
-            dur_days = item.get("estimated_duration_working_days") or item.get("estimated_duration_days") or 5
+            dur_days = item.get("estimated_duration_working_days") or item.get("estimated_duration_days") or max(1, round(effort * 5))
             scope_items.append({
                 "candidate_id": cid,
                 "name": name,
+                "item_name": name,
                 "description": desc,
+                "evidence_text": item.get("evidence_text") or s4_item.get("evidence_text") or source_quote,
+                "source_section": item.get("source_section") or s4_item.get("section") or "Scope of Services",
+                "source_locator": source_loc,
+                "source_quotation": source_quote,
                 "scope_type": "IN_SCOPE",
+                "phase": item.get("phase") or s4_item.get("phase") or "BUILD",
+                "target_phase": item.get("target_phase") or item.get("phase") or "BUILD",
+                "assigned_phase": item.get("assigned_phase") or item.get("phase") or s4_item.get("phase") or "BUILD",
                 "record_type": s4_item.get("record_type") or rtype or "Scope Item",
                 "record_category": s4_item.get("record_category") or "PROJECT_WORK",
                 "work_item_eligible": True,
+                "umbrella": bool(item.get("umbrella") or s4_item.get("umbrella") or s4_item.get("is_umbrella")),
                 "complexity": complexity,
+                "complexity_level": complexity,
                 "effort_dev_weeks": effort,
+                "estimated_effort_dev_weeks": effort,
                 "estimated_duration_working_days": dur_days,
                 "owner": item.get("owner") or s4_item.get("owner") or "Vendor Project Team",
                 "responsibility_owner": s4_item.get("responsibility_owner") or "VENDOR",
@@ -417,14 +437,18 @@ class FinalBaselineService:
                 "deadline_normalized": pred_deadline,
                 "deadline_type": d_type,
                 "date_provenance": d_type,
+                "confidence": conf,
+                "confidence_score": conf,
                 "deadline_confidence": conf,
                 "estimation_confidence": conf,
                 "deadline_rationale": rationale,
-                "source_locator": source_loc,
-                "source_quotation": source_quote,
+                "estimation_basis": item.get("estimation_basis") or rationale,
+                "scope_item_normalized": item.get("scope_item_normalized") or s4_item.get("scope_item_normalized") or name,
+                "schedule_status": item.get("schedule_status") or "ON_TRACK",
                 "dependencies": deps,
                 "dependency_ids": deps,
                 "milestone_ids": m_ids,
+                "parent_work_package_id": item.get("parent_work_package_id"),
                 "review_status": "VALIDATED",
             })
 
@@ -598,11 +622,16 @@ class FinalBaselineService:
         if not customer_dependencies and risk_snap.get("customer_dependencies_register"):
             customer_dependencies = risk_snap["customer_dependencies_register"]
 
-        # Filter out misfiled context or vendor records from client duties (Part A3)
+        # Filter out misfiled context, staffing roles, or vendor records from client duties (Part A3)
+        from core.baseline_config import ROLE_TITLE_PATTERNS
         def _is_misfiled_client_duty(cand_id, name_str, desc_str):
             s4_rec = s4_map.get(cand_id, {})
             r_role = (s4_rec.get("role") or "").upper()
-            if r_role in ("CONTEXT", "EXCLUSION", "VENDOR_WORK"):
+            r_cat = (s4_rec.get("record_category") or "").upper()
+            if r_role in ("CONTEXT", "EXCLUSION", "VENDOR_WORK") or r_cat == "ROLES_REGISTER":
+                return True
+            import re
+            if any(re.search(pat, name_str, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS):
                 return True
             comb_t = f"{name_str} {desc_str}".lower()
             if any(k in comb_t for k in ("covered legal entity", "onsite location", "engagement period", "contract validity")):
@@ -612,6 +641,22 @@ class FinalBaselineService:
             if any(k in comb_t for k in ("out of scope", "not included", "will be treated as a change request", "google will not be responsible", "not responsible for")):
                 return True
             return False
+
+        # Extract any staffing roles that were misfiled under client duties and route them to roles_register
+        roles_names = {r.get("name") for r in roles_register if r.get("name")}
+        for d_cand in (customer_dependencies + client_responsibilities):
+            d_nm = d_cand.get("name") or ""
+            import re
+            if any(re.search(pat, d_nm, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS) and d_nm not in roles_names:
+                roles_register.append({
+                    "candidate_id": d_cand.get("candidate_id"),
+                    "name": d_nm,
+                    "role_title": d_nm,
+                    "description": d_cand.get("description"),
+                    "role_type": "VENDOR" if any(k in d_nm.lower() for k in ("lead", "architect", "engineer", "manager", "developer")) else "CLIENT",
+                    "owner": d_cand.get("owner", "VENDOR"),
+                })
+                roles_names.add(d_nm)
 
         customer_dependencies = [
             d for d in customer_dependencies
@@ -847,16 +892,21 @@ class FinalBaselineService:
             "contextual_records_count": len(contextual_records),
             "milestones": milestone_count,
             "milestone_count": milestone_count,
+            "milestones_count": milestone_count,
             "payment_milestones_count": len(payment_milestones),
             "commitments": commitment_count,
             "commitment_count": commitment_count,
+            "commitments_count": commitment_count,
             "pending_review": pending_review_count,
             "pending_review_count": pending_review_count,
             "predicted_deadline_count": predicted_deadline_count,
             "contract_confirmed_deadline_count": contract_confirmed_deadline_count,
             "unresolved_deadline_count": unresolved_deadline_count,
+            "customer_dependencies_count": customer_dep_count,
             "contractual_risk_count": contractual_risk_count,
+            "contractual_risks_count": contractual_risk_count,
             "document_quality_finding_count": doc_quality_count,
+            "document_quality_findings_count": doc_quality_count,
             "schedule_warning_count": len(schedule_warnings),
             "counts_reconciled": True,
         }
@@ -1057,6 +1107,14 @@ class FinalBaselineService:
             "dashboard_payload": dashboard_payload,
         }
 
+        try:
+            from services.timeline_contradiction_detector import detect as _tl_detect
+            tl_res = _tl_detect(artifact)
+            artifact["hitl_conflict"] = tl_res
+            artifact["requires_hitl"] = bool(tl_res.get("has_contradiction") and not tl_res.get("resolution"))
+        except Exception:
+            pass
+
         return artifact
 
     @classmethod
@@ -1072,6 +1130,7 @@ class FinalBaselineService:
         contractual_risks: List[Dict[str, Any]],
         document_quality_findings: List[Dict[str, Any]],
         expected_milestones_present: bool = False,
+        full_artifact: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, List[str], List[str]]:
         """
         Validates content, counts reconciliation, source evidence,
@@ -1097,25 +1156,31 @@ class FinalBaselineService:
             errors.append(
                 "Extracted milestones count is 0 despite milestone candidates existing in contract source."
             )
-        elif len(milestones) != summary.get("milestone_count"):
+        else:
+            exp_m = summary.get("milestone_count") if summary.get("milestone_count") is not None else summary.get("milestones_count")
+            if exp_m is not None and len(milestones) != exp_m:
+                errors.append(
+                    f"Milestones count ({len(milestones)}) does not match summary.milestone_count ({exp_m})"
+                )
+        exp_comm = summary.get("commitment_count") if summary.get("commitment_count") is not None else summary.get("commitments_count")
+        if exp_comm is not None and len(commitments) != exp_comm:
             errors.append(
-                f"Milestones count ({len(milestones)}) does not match summary.milestone_count ({summary.get('milestone_count')})"
+                f"Commitments count ({len(commitments)}) does not match summary.commitment_count ({exp_comm})"
             )
-        if len(commitments) != summary.get("commitment_count"):
+        exp_dep = summary.get("customer_dependency_count") if summary.get("customer_dependency_count") is not None else summary.get("customer_dependencies_count")
+        if exp_dep is not None and len(customer_dependencies) != exp_dep:
             errors.append(
-                f"Commitments count ({len(commitments)}) does not match summary.commitment_count ({summary.get('commitment_count')})"
+                f"Customer dependencies count ({len(customer_dependencies)}) does not match summary.customer_dependency_count ({exp_dep})"
             )
-        if len(customer_dependencies) != summary.get("customer_dependency_count"):
+        exp_risk = summary.get("contractual_risk_count") if summary.get("contractual_risk_count") is not None else summary.get("contractual_risks_count")
+        if exp_risk is not None and len(contractual_risks) != exp_risk:
             errors.append(
-                f"Customer dependencies count ({len(customer_dependencies)}) does not match summary.customer_dependency_count ({summary.get('customer_dependency_count')})"
+                f"Contractual risks count ({len(contractual_risks)}) does not match summary.contractual_risk_count ({exp_risk})"
             )
-        if len(contractual_risks) != summary.get("contractual_risk_count"):
+        exp_qual = summary.get("document_quality_finding_count") if summary.get("document_quality_finding_count") is not None else summary.get("document_quality_findings_count")
+        if exp_qual is not None and len(document_quality_findings) != exp_qual:
             errors.append(
-                f"Contractual risks count ({len(contractual_risks)}) does not match summary.contractual_risk_count ({summary.get('contractual_risk_count')})"
-            )
-        if len(document_quality_findings) != summary.get("document_quality_finding_count"):
-            errors.append(
-                f"Document quality findings count ({len(document_quality_findings)}) does not match summary.document_quality_finding_count ({summary.get('document_quality_finding_count')})"
+                f"Document quality findings count ({len(document_quality_findings)}) does not match summary.document_quality_finding_count ({exp_qual})"
             )
 
         # 2. Date Provenance Integrity
@@ -1174,6 +1239,82 @@ class FinalBaselineService:
         if summary.get("customer_dependency_count", 0) > 0:
             warnings.append(f"{summary.get('customer_dependency_count')} customer dependency requires external client fulfillment.")
 
+        # ── 5. FIX 9: Baseline Output Integrity Validators ──
+        # Validator 5.1: no_client_in_work_items
+        for item in scope_items:
+            owner = str(item.get("delivery_owner") or item.get("owner") or item.get("responsibility_owner") or "").upper()
+            role = str(item.get("role") or "").upper()
+            rec_cat = str(item.get("record_category") or "").upper()
+            if owner == "CLIENT" or "CLIENT" in role or rec_cat in ("CLIENT_RESPONSIBILITY", "CLIENT_DEPENDENCY"):
+                errors.append(f"Client ownership item {item.get('candidate_id')} ({item.get('name')}) found in work_items.")
+
+        # Validator 5.2: dates_inside_phase_window
+        for item in scope_items:
+            if item.get("umbrella"):
+                continue
+            pred_deadline = item.get("predicted_deadline") or item.get("estimated_deadline")
+            win_start = item.get("phase_window_start")
+            win_end = item.get("phase_window_end")
+            if pred_deadline and win_start and win_end:
+                try:
+                    p_dt = datetime.strptime(str(pred_deadline)[:10], "%Y-%m-%d").date()
+                    s_dt = datetime.strptime(str(win_start)[:10], "%Y-%m-%d").date()
+                    e_dt = datetime.strptime(str(win_end)[:10], "%Y-%m-%d").date()
+                    if p_dt < s_dt or p_dt > e_dt:
+                        errors.append(
+                            f"Work item {item.get('candidate_id')} predicted_deadline ({p_dt}) falls outside assigned phase window ({s_dt} to {e_dt})."
+                        )
+                except Exception:
+                    pass
+
+        # Validator 5.3: roles_register_populated
+        if full_artifact:
+            client_resps = full_artifact.get("client_responsibilities") or []
+            import re
+            from core.baseline_config import ROLE_TITLE_PATTERNS
+            for cr in client_resps:
+                cr_name = cr.get("name") or ""
+                if any(re.search(pat, cr_name, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS):
+                    errors.append(f"Staffing role '{cr_name}' erroneously categorized under client_responsibilities.")
+
+        # Validator 5.4: scenario_arithmetic_valid
+        if full_artifact and full_artifact.get("hitl_conflict", {}).get("scenarios"):
+            scens = full_artifact["hitl_conflict"]["scenarios"]
+            for sc_key, sc_data in scens.items():
+                if not isinstance(sc_data, dict):
+                    continue
+                cap = sc_data.get("capacity") or {}
+                if cap:
+                    dem = cap.get("demand_dev_weeks", 0.0)
+                    avail = cap.get("available_dev_weeks", 0.0)
+                    sf = cap.get("shortfall_dev_weeks", 0.0)
+                    feas = cap.get("feasibility")
+                    expected_sf = max(0.0, round(dem - avail, 1))
+                    if round(sf, 1) != expected_sf:
+                        errors.append(
+                            f"Scenario {sc_key} shortfall arithmetic violation: reported {sf}, expected max(0, demand-available)={expected_sf}."
+                        )
+                    if dem > avail and feas == "FEASIBLE":
+                        errors.append(
+                            f"Scenario {sc_key} feasibility violation: marked FEASIBLE but demand ({dem}) > available ({avail})."
+                        )
+
+        # Validator 5.5: decision_applied_if_recorded
+        if full_artifact:
+            hc = full_artifact.get("hitl_conflict") or {}
+            res = hc.get("resolution")
+            if res:
+                sw_types = [w.get("warning_type") for w in (full_artifact.get("schedule_warnings") or [])]
+                if res == "DURATION_ANCHORED":
+                    if "CONTRACT_AMENDMENT_RECOMMENDED" not in sw_types:
+                        errors.append("Recorded decision DURATION_ANCHORED missing CONTRACT_AMENDMENT_RECOMMENDED warning.")
+                elif res == "CONTRACT_ANCHORED":
+                    if "TIMELINE_COMPRESSED" not in sw_types:
+                        errors.append("Recorded decision CONTRACT_ANCHORED missing TIMELINE_COMPRESSED warning.")
+                elif res == "PROVISIONAL_STRICT":
+                    if "PROVISIONAL_STRICT_MONITORING" not in sw_types:
+                        errors.append("Recorded decision PROVISIONAL_STRICT missing PROVISIONAL_STRICT_MONITORING warning.")
+
         is_valid = len(errors) == 0
         return is_valid, errors, warnings
 
@@ -1211,6 +1352,7 @@ class FinalBaselineService:
             contractual_risks=artifact.get("contractual_risks", []),
             document_quality_findings=artifact.get("document_quality_findings", []),
             expected_milestones_present=expected_ms,
+            full_artifact=artifact,
         )
 
         artifact["validation"]["schema_valid"] = is_valid
@@ -1738,8 +1880,10 @@ class FinalBaselineService:
                 d_type = wi.get("deadline_type") or ("CONTRACT_CONFIRMED" if r.get("deadline") else "AI_ESTIMATED")
                 est_conf = str(wi.get("deadline_confidence") or r.get("confidence") or "0.75")
                 basis = (wi.get("deadline_rationale") or r.get("estimation_basis") or "Capacity-based estimation")[:500]
-                effort = float(wi.get("estimated_effort") or r.get("estimated_effort_likely") or (0.5 if wi.get("complexity") == "SIMPLE" else (2.0 if wi.get("complexity") == "COMPLEX" else 1.0)))
                 comp = wi.get("complexity") or "MEDIUM"
+                from core.baseline_config import RECALIBRATED_EFFORT_WEIGHTS
+                default_w = RECALIBRATED_EFFORT_WEIGHTS.get(comp, 0.65)
+                effort = float(wi.get("effort_dev_weeks") or wi.get("estimated_effort_dev_weeks") or wi.get("estimated_effort") or r.get("estimated_effort_likely") or default_w)
                 deps = wi.get("dependencies") or r.get("dependencies") or []
                 m_ids = wi.get("milestone_ids") or []
 

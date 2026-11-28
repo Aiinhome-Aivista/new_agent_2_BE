@@ -404,13 +404,62 @@ class BaselineRepository:
                 from services.final_baseline_service import FinalBaselineService
                 doc_id = baseline.get("source_document_id")
                 art_res = FinalBaselineService.load_validated_final_baseline(project_id, doc_id)
-                art = art_res.get("artifact", {}) if art_res.get("status") in ("READY", "SUCCESS") else {}
+                art = art_res.get("artifact", {}) if art_res.get("status") in ("READY", "SUCCESS", "PROVISIONAL", "BLOCKED") else {}
                 if art.get("governance_obligations"):
                     baseline["governance_obligations"] = art.get("governance_obligations")
                 if art.get("contextual_records"):
                     baseline["contextual_records"] = art.get("contextual_records")
                 if art.get("payment_milestones"):
                     baseline["payment_milestones"] = art.get("payment_milestones")
+                if art.get("project_phases"):
+                    baseline["project_phases"] = art.get("project_phases")
+                if art.get("roles_register"):
+                    baseline["roles_register"] = art.get("roles_register")
+                if art.get("work_items"):
+                    db_items_by_cid = {}
+                    db_items_by_name = {}
+                    for it in top_level_items:
+                        pa = it.get("parsed_plan_assumptions") or {}
+                        cid = pa.get("candidate_id") or (it.get("status_change_tag", "") or "").replace("CID:", "").strip()
+                        if cid:
+                            db_items_by_cid[cid] = it
+                        nm = (it.get("name") or "").strip().lower()
+                        if nm:
+                            db_items_by_name[nm] = it
+
+                    merged_work_items = []
+                    for wi in art.get("work_items"):
+                        wi_copy = dict(wi)
+                        cid = wi.get("candidate_id")
+                        nm = (wi.get("name") or "").strip().lower()
+                        matching_db = db_items_by_cid.get(cid) or db_items_by_name.get(nm)
+                        if matching_db:
+                            if "id" not in wi_copy or not wi_copy.get("id"):
+                                wi_copy["id"] = matching_db.get("id")
+                            if "evidence_text" not in wi_copy or not wi_copy.get("evidence_text"):
+                                wi_copy["evidence_text"] = matching_db.get("evidence_text") or wi_copy.get("source_quotation")
+                            if "source_section" not in wi_copy or not wi_copy.get("source_section"):
+                                wi_copy["source_section"] = matching_db.get("source_section") or wi_copy.get("source_locator")
+                            if "source_page" not in wi_copy or not wi_copy.get("source_page"):
+                                wi_copy["source_page"] = matching_db.get("source_page")
+                            if "confidence" not in wi_copy or wi_copy.get("confidence") is None:
+                                c_val = matching_db.get("confidence")
+                                wi_copy["confidence"] = float(c_val) if c_val is not None else (wi_copy.get("confidence_score") or wi_copy.get("deadline_confidence") or 0.85)
+                            if "description" not in wi_copy or not wi_copy.get("description"):
+                                wi_copy["description"] = matching_db.get("description") or wi_copy.get("source_quotation")
+                            if "scope_item_normalized" not in wi_copy or not wi_copy.get("scope_item_normalized"):
+                                wi_copy["scope_item_normalized"] = matching_db.get("scope_item_normalized") or wi_copy.get("name")
+                            if "source_document_id" not in wi_copy:
+                                wi_copy["source_document_id"] = matching_db.get("source_document_id")
+                        else:
+                            if "evidence_text" not in wi_copy or not wi_copy.get("evidence_text"):
+                                wi_copy["evidence_text"] = wi_copy.get("source_quotation")
+                            if "confidence" not in wi_copy or wi_copy.get("confidence") is None:
+                                wi_copy["confidence"] = wi_copy.get("confidence_score") or wi_copy.get("deadline_confidence") or 0.85
+                            if "description" not in wi_copy or not wi_copy.get("description"):
+                                wi_copy["description"] = wi_copy.get("source_quotation")
+                        merged_work_items.append(wi_copy)
+                    baseline["work_items"] = merged_work_items
                 if art.get("all_records"):
                     baseline["all_records"] = art.get("all_records")
                 baseline["customer_dependencies"] = art.get("customer_dependencies") or []
