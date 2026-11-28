@@ -695,3 +695,33 @@ class ReconciliationRiskSchema(BaseModel):
     )]
 
 
+# ══════════════════════════════════════════════════════════════
+# EMAIL ALERTING (AlertingAgent)
+# ══════════════════════════════════════════════════════════════
+
+class EmailAlertSchema(BaseModel):
+    """Output schema for AlertingAgent email generation."""
+    subject: Annotated[str, Field(description="Email subject line.")]
+    summary: Annotated[str, Field(description="Executive summary of the detected risk.")]
+    root_cause: Annotated[str, Field(description="Root cause analysis based on baseline and MoM evidence.")]
+    suggested_fix: Annotated[str, Field(description="Actionable mitigation recommendation for the project team.")]
+
+
+# ══════════════════════════════════════════════════════════════
+# BATCH DEADLINE EXTRACTION (MilestoneDeadlineExtractor)
+# ══════════════════════════════════════════════════════════════
+
+class BatchDeadlineItem(BaseModel):
+    id: Annotated[str, Field(description="Matching input item ID.")]
+    has_schedule: Annotated[bool, Field(default=False, description="True if a deadline or milestone is mentioned.")]
+    milestone: Annotated[Optional[str], Field(default=None, description="Milestone name if mentioned.")]
+    deadline_text: Annotated[Optional[str], Field(default=None, description="Exact deadline text from document.")]
+    milestone_status: Annotated[Optional[str], Field(default="Planned", description="Status e.g. Planned, Completed, In Progress.")]
+
+
+class BatchDeadlineOutput(BaseModel):
+    """Output schema for batch milestone deadline extraction."""
+    items: Annotated[List[BatchDeadlineItem], Field(default_factory=list)]
+
+
+

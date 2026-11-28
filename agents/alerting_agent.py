@@ -29,9 +29,17 @@ class AlertingAgent:
             return True
 
         from core.prompts import get_alerting_prompt
+        from agents.llm_schemas import EmailAlertSchema
         prompt = get_alerting_prompt(project_id, item_name, reasoning)
-        response = LLMService.generate_json(prompt)
+        try:
+            struct_res = LLMService.generate_structured(prompt, EmailAlertSchema)
+            response = struct_res.model_dump() if isinstance(struct_res, EmailAlertSchema) else struct_res
+        except Exception:
+            response = LLMService.generate_json(prompt)
         
+        if not isinstance(response, dict):
+            response = {}
+
         subject = response.get("subject", f"[ACSE ALERT] High Risk Item Detected - Project {project_id}")
         summary = response.get("summary", f"High risk item detected: {item_name}")
         root_cause = response.get("root_cause", "No detailed root cause provided.")

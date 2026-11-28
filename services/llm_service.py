@@ -1,8 +1,6 @@
-import requests
 import json
 import re
 import time
-import os
 import sys
 import logging
 from core.config import settings

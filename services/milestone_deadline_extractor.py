@@ -171,12 +171,25 @@ class MilestoneDeadlineExtractor:
                 })
                 
             from core.prompts import get_batch_deadline_extraction_prompt
+            from agents.llm_schemas import BatchDeadlineOutput
             prompt = get_batch_deadline_extraction_prompt(items_for_prompt)
             try:
-                batch_results = LLMService.generate_json(prompt)
+                try:
+                    struct_res = LLMService.generate_structured(prompt, BatchDeadlineOutput, fallback_key="items")
+                    if isinstance(struct_res, BatchDeadlineOutput):
+                        batch_results = [it.model_dump() for it in struct_res.items]
+                    elif isinstance(struct_res, dict):
+                        batch_results = struct_res.get("items", [])
+                    elif isinstance(struct_res, list):
+                        batch_results = struct_res
+                    else:
+                        batch_results = LLMService.generate_json(prompt)
+                except Exception:
+                    batch_results = LLMService.generate_json(prompt)
+
                 if not isinstance(batch_results, list):
                     batch_results = [batch_results]
-                    
+
                 result_map = {str(res.get("id", "")): res for res in batch_results}
                 for idx, item in enumerate(batch_slice):
                     candidate_ref = item["candidate"]
