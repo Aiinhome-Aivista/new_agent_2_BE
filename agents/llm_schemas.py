@@ -574,3 +574,124 @@ class DeliverableProgressOutput(BaseModel):
         )
     )]
 
+
+# ══════════════════════════════════════════════════════════════
+# STATUS INGESTION (StatusIngestionAgent — MoM & Status Reports)
+# ══════════════════════════════════════════════════════════════
+
+class IngestedActivity(BaseModel):
+    activity_name: Annotated[str, Field(description="Name of the activity, task, or deliverable.")]
+    description: Annotated[Optional[str], Field(default=None, description="Brief description.")]
+    activity_status: Annotated[
+        Literal["NOT_STARTED", "IN_PROGRESS", "COMPLETED", "BLOCKED", "DELAYED", "UNKNOWN"],
+        Field(default="UNKNOWN", description="Current activity execution status.")
+    ]
+    progress_percentage: Annotated[Optional[float], Field(default=None, ge=0.0, le=100.0, description="Percentage complete if explicitly mentioned.")]
+    requested_by: Annotated[Optional[str], Field(default=None, description="Requester or stakeholder.")]
+    owner: Annotated[Optional[str], Field(default=None, description="Owner or team responsible.")]
+    mentioned_deadline: Annotated[Optional[str], Field(default=None, description="Deadline in YYYY-MM-DD format if stated.")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    source_section: Annotated[Optional[str], Field(default=None, description="Source section name.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+    confidence: Annotated[float, Field(default=0.8, ge=0.0, le=1.0, description="Confidence in this extraction.")]
+
+
+class IngestedNewRequest(BaseModel):
+    request_name: Annotated[str, Field(description="Name of the new request or scope change.")]
+    description: Annotated[Optional[str], Field(default=None, description="Brief description.")]
+    requested_by: Annotated[Optional[str], Field(default=None, description="Requester name.")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class IngestedBlocker(BaseModel):
+    blocker_name: Annotated[str, Field(description="Name or title of the blocker.")]
+    description: Annotated[Optional[str], Field(default=None, description="Description of the blocker.")]
+    affected_activity: Annotated[Optional[str], Field(default=None, description="Activity affected.")]
+    severity: Annotated[Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"], Field(default="MEDIUM", description="Severity level.")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class IngestedActionItem(BaseModel):
+    action_name: Annotated[str, Field(description="Action item description.")]
+    assigned_to: Annotated[Optional[str], Field(default=None, description="Person responsible.")]
+    due_date: Annotated[Optional[str], Field(default=None, description="Due date in YYYY-MM-DD format.")]
+    status: Annotated[str, Field(default="PENDING", description="Status e.g. PENDING, COMPLETED.")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class IngestedDecision(BaseModel):
+    decision: Annotated[str, Field(description="What was decided.")]
+    decided_by: Annotated[Optional[str], Field(default=None, description="Person or group.")]
+    impact: Annotated[Optional[str], Field(default=None, description="Impact on the project.")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class IngestedRisk(BaseModel):
+    risk_name: Annotated[str, Field(description="Name of the risk.")]
+    description: Annotated[Optional[str], Field(default=None, description="Description.")]
+    likelihood: Annotated[Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"], Field(default="MEDIUM")]
+    impact: Annotated[Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"], Field(default="MEDIUM")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class IngestedStakeholderComment(BaseModel):
+    commenter: Annotated[str, Field(description="Person who commented.")]
+    comment: Annotated[str, Field(description="Comment content.")]
+    sentiment: Annotated[Literal["POSITIVE", "NEUTRAL", "NEGATIVE"], Field(default="NEUTRAL")]
+    source_page: Annotated[Optional[int], Field(default=None, description="Source page number.")]
+    evidence_text: Annotated[Optional[str], Field(default=None, description="Exact quote from document.")]
+
+
+class StatusIngestionSchema(BaseModel):
+    """Output schema for StatusIngestionAgent."""
+    activities: Annotated[List[IngestedActivity], Field(default_factory=list)]
+    new_requests: Annotated[List[IngestedNewRequest], Field(default_factory=list)]
+    blockers: Annotated[List[IngestedBlocker], Field(default_factory=list)]
+    action_items: Annotated[List[IngestedActionItem], Field(default_factory=list)]
+    decisions: Annotated[List[IngestedDecision], Field(default_factory=list)]
+    risks_mentioned: Annotated[List[IngestedRisk], Field(default_factory=list)]
+    stakeholder_comments: Annotated[List[IngestedStakeholderComment], Field(default_factory=list)]
+    resolved_items: Annotated[List[ResolvedItem], Field(default_factory=list)]
+
+
+# ══════════════════════════════════════════════════════════════
+# RECONCILIATION RISK EVALUATION (ReconciliationAgent)
+# ══════════════════════════════════════════════════════════════
+
+class ReconciliationRiskSchema(BaseModel):
+    """Output schema for ReconciliationAgent.evaluate_risk."""
+    is_out_of_scope: Annotated[bool, Field(
+        description="True if item deviates from or is outside the approved contract baseline."
+    )]
+    risk_score: Annotated[int, Field(
+        ge=0, le=100,
+        description="Calculated risk score from 0 to 100 based on severity, delay, or scope deviation."
+    )]
+    risk_level: Annotated[
+        Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        Field(description="Risk level tier: 0-20=LOW, 21-40=MEDIUM, 41-70=HIGH, 71-100=CRITICAL.")
+    ]
+    risk_category: Annotated[
+        Literal["SCOPE_CREEP", "DELAY", "MISSING_DELIVERABLE", "DEPENDENCY", "STAKEHOLDER", "GENERAL"],
+        Field(description="Primary category of the identified risk.")
+    ]
+    description: Annotated[str, Field(
+        description="2-3 sentence explanation of why this risk score was given, citing specific evidence."
+    )]
+    reasoning: Annotated[str, Field(
+        description="Detailed contract baseline vs MoM reasoning with document citations."
+    )]
+    confidence: Annotated[float, Field(
+        ge=0.0, le=1.0,
+        description="Confidence score in this risk evaluation (0.0 to 1.0)."
+    )]
+    requires_escalation: Annotated[bool, Field(
+        description="True if this risk requires immediate management or PMO escalation."
+    )]
+
+

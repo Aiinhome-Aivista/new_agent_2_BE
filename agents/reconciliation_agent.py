@@ -127,8 +127,9 @@ class ReconciliationAgent:
         else:
             item_desc = str(item)
 
-        # 4. Draft Phase (Reflexion step 1)
+        # 4. Draft Phase (Reflexion step 1) with LangChain Structured Output
         from core.prompts import get_reconciliation_draft_prompt
+        from agents.llm_schemas import ReconciliationRiskSchema
         draft_prompt = get_reconciliation_draft_prompt(
             procedural_rules=context.get("procedural_rules", ""),
             item_type=item_type,
@@ -137,9 +138,14 @@ class ReconciliationAgent:
             baseline_evidence=evidence_text if evidence_text.strip() else "No direct baseline evidence found for this item.",
             plan_context=plan_context_text,
         )
-        draft = LLMService.generate_json(draft_prompt)
+        try:
+            draft_res = LLMService.generate_structured(draft_prompt, ReconciliationRiskSchema)
+            draft = draft_res.model_dump() if isinstance(draft_res, ReconciliationRiskSchema) else draft_res
+        except Exception as e:
+            print(f"[ReconciliationAgent] Draft structured error: {e}. Falling back to generate_json.")
+            draft = LLMService.generate_json(draft_prompt)
         
-        # 5. Verify Phase (Reflexion step 2) — cross-check with rules
+        # 5. Verify Phase (Reflexion step 2) — cross-check with rules using LangChain Structured Output
         from core.prompts import get_reconciliation_verify_prompt
         verify_prompt = get_reconciliation_verify_prompt(
             procedural_rules=context.get("procedural_rules", ""),
@@ -147,31 +153,22 @@ class ReconciliationAgent:
             baseline_evidence=evidence_text if evidence_text.strip() else "No baseline evidence found.",
             plan_context=plan_context_text,
         )
-        finalized = LLMService.generate_json(verify_prompt)
-        
-        # 6. Post-process: defensively parse and clamp risk_score, enforce consistency with risk_level
-        raw_score = finalized.get("risk_score")
         try:
-            if raw_score is None:
-                score = 0
-            elif isinstance(raw_score, (int, float)):
-                score = int(raw_score)
-            else:
-                digits = re.findall(r"\d+", str(raw_score))
-                score = int(digits[0]) if digits else 0
-        except Exception:
-            score = 0
-        score = max(0, min(100, score))
-
-        if score <= 20:
-            finalized["risk_level"] = "LOW"
-        elif score <= 40:
-            finalized["risk_level"] = "MEDIUM"
-        elif score <= 70:
-            finalized["risk_level"] = "HIGH"
-        else:
-            finalized["risk_level"] = "CRITICAL"
+            verify_res = LLMService.generate_structured(verify_prompt, ReconciliationRiskSchema)
+            finalized = verify_res.model_dump() if isinstance(verify_res, ReconciliationRiskSchema) else verify_res
+        except Exception as e:
+            print(f"[ReconciliationAgent] Verify structured error: {e}. Falling back to generate_json.")
+            finalized = LLMService.generate_json(verify_prompt)
         
-        finalized["risk_score"] = score
+        # 6. Post-process: ensure valid risk format
+        if not isinstance(finalized, dict):
+            finalized = {}
+        try:
+            finalized["risk_score"] = max(0, min(100, int(finalized.get("risk_score", 0))))
+        except Exception:
+            finalized["risk_score"] = 0
+        if not finalized.get("risk_level"):
+            score = finalized["risk_score"]
+            finalized["risk_level"] = "LOW" if score <= 20 else ("MEDIUM" if score <= 40 else ("HIGH" if score <= 70 else "CRITICAL"))
         
         return finalized

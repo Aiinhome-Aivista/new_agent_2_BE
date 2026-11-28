@@ -96,233 +96,40 @@ class LLMService:
         raise RuntimeError(f"Gemini model '{model}' failed.")
 
     @classmethod
-    def _call_openai(cls, prompt: str) -> str:
-        if not settings.OPENAI_API_KEY:
-            raise RuntimeError("OPENAI_API_KEY is not configured in .env")
-
-        base_url = (settings.OPENAI_BASE_URL.rstrip('/') if settings.OPENAI_BASE_URL else "https://api.openai.com/v1")
-        url = f"{base_url}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-            "Content-Type": "application/json"
-        }
-        model = settings.OPENAI_MODEL or "gpt-4o-mini"
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.2
-        }
-        _terminal_log("=" * 75)
-        _terminal_log(f"[LLM ACTIVE: OPENAI]")
-        _terminal_log(f"  Model:     {model}")
-        _terminal_log(f"  Status:    Sending request to OpenAI API ({len(prompt)} chars)...")
-        _terminal_log("=" * 75)
-        t0 = time.time()
-        response = requests.post(url, headers=headers, json=payload, timeout=(10, settings.LLM_TIMEOUT))
-        response.raise_for_status()
-        data = response.json()
-        elapsed = time.time() - t0
-        _terminal_log("-" * 75)
-        _terminal_log(f"[LLM SUCCESS: OPENAI]")
-        _terminal_log(f"  Model:     {model}")
-        _terminal_log(f"  Duration:  {elapsed:.2f}s")
-        if "usage" in data:
-            u = data["usage"]
-            _terminal_log(f"  Tokens:    Prompt: {u.get('prompt_tokens', 0):,} | Completion: {u.get('completion_tokens', 0):,} | Total: {u.get('total_tokens', 0):,}")
-        _terminal_log("-" * 75)
-        return data["choices"][0]["message"]["content"]
-
-    @classmethod
-    def _call_claude(cls, prompt: str) -> str:
-        if not settings.ANTHROPIC_API_KEY:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured in .env")
-
-        url = "https://api.anthropic.com/v1/messages"
-        headers = {
-            "x-api-key": settings.ANTHROPIC_API_KEY,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json"
-        }
-        model = settings.ANTHROPIC_MODEL or "claude-3-5-sonnet-20241022"
-        payload = {
-            "model": model,
-            "max_tokens": 4096,
-            "messages": [
-                {"role": "user", "content": prompt}
-            ]
-        }
-        _terminal_log("=" * 75)
-        _terminal_log(f"[LLM ACTIVE: ANTHROPIC CLAUDE]")
-        _terminal_log(f"  Model:     {model}")
-        _terminal_log(f"  Status:    Sending request to Anthropic Claude ({len(prompt)} chars)...")
-        _terminal_log("=" * 75)
-        t0 = time.time()
-        response = requests.post(url, headers=headers, json=payload, timeout=(10, settings.LLM_TIMEOUT))
-        response.raise_for_status()
-        data = response.json()
-        elapsed = time.time() - t0
-        _terminal_log("-" * 75)
-        _terminal_log(f"[LLM SUCCESS: ANTHROPIC CLAUDE]")
-        _terminal_log(f"  Model:     {model}")
-        _terminal_log(f"  Duration:  {elapsed:.2f}s")
-        if "usage" in data:
-            u = data["usage"]
-            in_t = u.get("input_tokens", 0)
-            out_t = u.get("output_tokens", 0)
-            _terminal_log(f"  Tokens:    Prompt: {in_t:,} | Completion: {out_t:,} | Total: {in_t + out_t:,}")
-        _terminal_log("-" * 75)
-        return data["content"][0]["text"]
-
-    @classmethod
-    def _call_azure_openai(cls, prompt: str) -> str:
-        if not settings.AZURE_OPENAI_API_KEY or not settings.AZURE_OPENAI_ENDPOINT:
-            raise RuntimeError("AZURE_OPENAI_API_KEY or AZURE_OPENAI_ENDPOINT is not configured in .env")
-
-        endpoint = settings.AZURE_OPENAI_ENDPOINT.rstrip('/')
-        deployment = settings.AZURE_OPENAI_DEPLOYMENT
-        api_version = settings.AZURE_OPENAI_API_VERSION or "2024-02-01"
-        url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
-        
-        headers = {
-            "api-key": settings.AZURE_OPENAI_API_KEY,
-            "Content-Type": "application/json"
-        }
-        payload = {
-            "messages": [
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.2
-        }
-        _terminal_log("=" * 75)
-        _terminal_log(f"[LLM ACTIVE: AZURE OPENAI]")
-        _terminal_log(f"  Deployment: {deployment}")
-        _terminal_log(f"  Status:     Sending request to Azure OpenAI ({len(prompt)} chars)...")
-        _terminal_log("=" * 75)
-        t0 = time.time()
-        response = requests.post(url, headers=headers, json=payload, timeout=(10, settings.LLM_TIMEOUT))
-        response.raise_for_status()
-        data = response.json()
-        elapsed = time.time() - t0
-        _terminal_log("-" * 75)
-        _terminal_log(f"[LLM SUCCESS: AZURE OPENAI]")
-        _terminal_log(f"  Deployment: {deployment}")
-        _terminal_log(f"  Duration:   {elapsed:.2f}s")
-        if "usage" in data:
-            u = data["usage"]
-            _terminal_log(f"  Tokens:     Prompt: {u.get('prompt_tokens', 0):,} | Completion: {u.get('completion_tokens', 0):,} | Total: {u.get('total_tokens', 0):,}")
-        _terminal_log("-" * 75)
-        return data["choices"][0]["message"]["content"]
-
-    @classmethod
-    def _call_custom(cls, prompt: str, temperature: float = 0.2, top_k: int = None, top_p: float = None) -> str:
-        if not settings.LLM_API_URL:
-            raise RuntimeError("LLM_API_URL is not configured for custom/local LLM provider.")
-
-        _terminal_log("=" * 75)
-        _terminal_log(f"[LLM ACTIVE: LOCAL LLM]")
-        _terminal_log(f"  Model:     {settings.LLM_MODEL}")
-        _terminal_log(f"  Endpoint:  {settings.LLM_API_URL}")
-        _terminal_log(f"  Status:    Local LLM inference in progress ({len(prompt)} chars)...")
-        _terminal_log("=" * 75)
-        t0 = time.time()
-        options = {"temperature": temperature}
-        if top_k is not None:
-            options["top_k"] = top_k
-        if top_p is not None:
-            options["top_p"] = top_p
-        payload = {
-            "model": settings.LLM_MODEL,
-            "prompt": prompt,
-            "stream": False,
-            "options": options
-        }
-        response = requests.post(
-            settings.LLM_API_URL, 
-            json=payload, 
-            timeout=(10, settings.LLM_TIMEOUT)
-        )
-        response.raise_for_status()
-        data = response.json()
-        elapsed = time.time() - t0
-        _terminal_log("-" * 75)
-        _terminal_log(f"[LLM SUCCESS: LOCAL LLM]")
-        _terminal_log(f"  Model:     {settings.LLM_MODEL}")
-        _terminal_log(f"  Duration:  {elapsed:.2f}s")
-        prompt_eval_count = data.get("prompt_eval_count", 0) or 0
-        eval_count = data.get("eval_count", 0) or 0
-        if prompt_eval_count or eval_count:
-            _terminal_log(f"  Tokens:    Prompt: {prompt_eval_count:,} | Completion: {eval_count:,} | Total: {prompt_eval_count + eval_count:,}")
-        _terminal_log("-" * 75)
-        return data.get("response", "")
-
-    @classmethod
     def generate(cls, prompt: str, temperature: float = 0.2, top_k: int = None, top_p: float = None) -> str:
+        """
+        Unified LLM generation using Google Gemini client and LangChain provider.
+        """
         provider = str(getattr(settings, "LLM_PROVIDER", "gemini")).strip().lower()
 
-        # ── STRICT PRIORITY: Always execute configured Gemini model first if API key is present ──
+        # Priority 1: Gemini client
         if settings.GEMINI_API_KEY or provider == "gemini":
             try:
                 return cls._call_gemini(prompt, temperature=temperature, top_k=top_k, top_p=top_p)
             except Exception as e:
-                configured_model = settings.GEMINI_MODEL or "gemini-flash-lite-latest"
-                _terminal_log("*" * 75)
-                _terminal_log("[LLM SHIFT: SWITCHING TO LOCAL LLM]")
-                _terminal_log(f"  Reason:    Configured Gemini model '{configured_model}' failed")
-                _terminal_log(f"  Details:   {str(e)[:100]}")
-                _terminal_log(f"  Fallback:  Local LLM ({settings.LLM_MODEL})")
-                _terminal_log(f"  Endpoint:  {settings.LLM_API_URL}")
-                _terminal_log("*" * 75)
-                if settings.LLM_API_URL:
-                    return cls._call_custom(prompt, temperature=temperature, top_k=top_k, top_p=top_p)
-                raise e
+                _terminal_log(f"[LLMService] Gemini direct call failed: {e}. Trying LangChain provider...")
 
-        elif provider in ["openai", "chatgpt"]:
-            try:
-                return cls._call_openai(prompt)
-            except Exception as e:
-                print(f"[LLMService] OpenAI error: {e}. Checking fallback...")
-                if settings.GEMINI_API_KEY:
-                    print("[LLMService] Falling back to Gemini...")
-                    return cls._call_gemini(prompt)
-                raise e
-
-        elif provider in ["claude", "anthropic"]:
-            try:
-                return cls._call_claude(prompt)
-            except Exception as e:
-                print(f"[LLMService] Claude error: {e}. Checking fallback...")
-                if settings.GEMINI_API_KEY:
-                    print("[LLMService] Falling back to Gemini...")
-                    return cls._call_gemini(prompt)
-                raise e
-
-        elif provider in ["azure_openai", "azure", "copilot"]:
-            try:
-                return cls._call_azure_openai(prompt)
-            except Exception as e:
-                print(f"[LLMService] Azure OpenAI error: {e}. Checking fallback...")
-                if settings.GEMINI_API_KEY:
-                    print("[LLMService] Falling back to Gemini...")
-                    return cls._call_gemini(prompt)
-                raise e
-
-        elif provider in ["custom", "local", "ollama"]:
-            return cls._call_custom(prompt)
-
-        else:
-            raise ValueError(f"Unsupported LLM_PROVIDER: '{provider}'. Supported: gemini, openai, claude, azure_openai, custom.")
+        # Priority 2: Unified LangChain LCEL runner
+        try:
+            from services.langchain_service import LangChainService
+            return LangChainService.invoke_text(prompt, temperature=temperature)
+        except Exception as lc_e:
+            _terminal_log(f"[LLMService] LangChain generation failed: {lc_e}")
+            raise lc_e
 
     # Convenience alias
     call = generate
 
     @classmethod
     def extract_json(cls, text: str) -> dict:
-        """Extracts and parses JSON object or array from raw LLM output."""
+        """Extracts and parses JSON object or array from raw LLM output using LangChain JsonOutputParser."""
+        try:
+            from langchain_core.output_parsers import JsonOutputParser
+            return JsonOutputParser().parse(text)
+        except Exception:
+            pass
+
         cleaned = text.strip()
-        
-        # Remove markdown code fences if wrapped (e.g. ```json ... ```)
         if cleaned.startswith("```"):
             cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned)
             cleaned = re.sub(r'\s*```$', '', cleaned)
@@ -332,21 +139,9 @@ class LLMService:
         except json.JSONDecodeError:
             pass
 
-        # Regex search for JSON object
-        match_obj = re.search(r'\{.*\}', text, re.DOTALL)
-        if match_obj:
-            try:
-                return json.loads(match_obj.group(0))
-            except json.JSONDecodeError:
-                pass
-
-        # Regex search for JSON array
-        match_arr = re.search(r'\[.*\]', text, re.DOTALL)
-        if match_arr:
-            try:
-                return json.loads(match_arr.group(0))
-            except json.JSONDecodeError:
-                pass
+        match = re.search(r'[\{\[].*[\}\]]', text, re.DOTALL)
+        if match:
+            return json.loads(match.group(0))
 
         raise ValueError("Could not extract valid JSON from the response text.")
 
@@ -371,11 +166,9 @@ class LLMService:
     @classmethod
     def generate_structured(cls, prompt: str, schema_class, fallback_key: str = None):
         """
-        IMPROVEMENT 3: LangChain Structured Output.
-
-        Calls the LLM and enforces output structure at the token level using a
-        Pydantic BaseModel schema. Eliminates all json.loads() failures for
-        structured JSON extraction calls.
+        Calls the LLM and enforces output structure at the token level using
+        LangChain structured output and a Pydantic BaseModel schema.
+        Eliminates all json.loads() failures for structured JSON extraction calls.
 
         Args:
             prompt: The prompt string to send to the LLM.
@@ -387,31 +180,17 @@ class LLMService:
         Returns:
             An instance of schema_class on success, or falls back to generate_json()
             result if structured output is unavailable.
-
-        IMPORTANT: Only for structured JSON extraction calls.
-        Do NOT use for narrative/prose LLM calls (alerts, summaries, etc.).
-        temperature=0 is enforced here for all extraction calls.
         """
-        provider = str(getattr(settings, 'LLM_PROVIDER', 'gemini')).strip().lower()
-
-        # Use LangChain structured output when Gemini is provider and API key is set
-        if provider == 'gemini' and settings.GEMINI_API_KEY:
-            try:
-                from langchain_google_genai import ChatGoogleGenerativeAI
-                llm = ChatGoogleGenerativeAI(
-                    model=settings.GEMINI_MODEL or "gemini-flash-lite-latest",
-                    temperature=0.0,
-                    top_k=1,
-                    top_p=1.0,
-                    google_api_key=settings.GEMINI_API_KEY,
-                )
-                structured_llm = llm.with_structured_output(schema_class)
-                result = structured_llm.invoke(prompt)
-                return result
-            except ImportError:
-                pass
-            except Exception as e:
-                print(f"[LLMService] Structured output failed ({e}), falling back to generate_json()")
+        try:
+            from services.langchain_service import LangChainService
+            return LangChainService.invoke_structured(
+                prompt=prompt,
+                schema_class=schema_class,
+                temperature=0.0,
+                fallback_key=fallback_key,
+            )
+        except Exception as e:
+            print(f"[LLMService] LangChainService.invoke_structured error: {e}. Falling back to generate_json()")
 
         # Fallback: regular JSON generation + manual parsing with deterministic extraction parameters
         raw = cls.generate_json(prompt, temperature=0.0, top_k=1, top_p=1.0)
@@ -420,9 +199,8 @@ class LLMService:
             raw = {fallback_key: raw}
         try:
             if isinstance(raw, dict):
-                return schema_class(**raw)
-            # raw is already valid input
-            return schema_class.model_validate(raw)
+                return schema_class.model_validate(raw)
+            return raw
         except Exception as e:
             print(f"[LLMService] Schema validation on fallback failed ({e}), returning raw dict")
             return raw

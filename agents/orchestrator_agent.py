@@ -4,85 +4,6 @@ from typing import Callable, Optional
 import datetime
 import re
 
-def clean_date_value(val):
-    if not val:
-        return None
-    val_str = str(val).strip()
-    if val_str.upper() in ["N/A", "NONE", "NULL", "UNKNOWN", "PENDING", "", "TBD"]:
-        return None
-    
-    # Split to get just the first word if it has noise, e.g. "2026-10-15 or later"
-    val_str = val_str.split()[0]
-    
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y"):
-        try:
-            return datetime.datetime.strptime(val_str, fmt).date().strftime("%Y-%m-%d")
-        except ValueError:
-            pass
-            
-    match = re.search(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})', val_str)
-    if match:
-        try:
-            return f"{match.group(1)}-{int(match.group(2)):02d}-{int(match.group(3)):02d}"
-        except ValueError:
-            pass
-            
-    return None
-
-def clean_decimal_value(val):
-    if val is None:
-        return None
-    val_str = str(val).strip().replace('%', '')
-    if val_str.upper() in ["N/A", "NONE", "NULL", "UNKNOWN", ""]:
-        return None
-    try:
-        match = re.search(r'[-+]?\d*\.\d+|\d+', val_str)
-        if match:
-            return float(match.group(0))
-    except ValueError:
-        pass
-    return None
-
-def clean_status_value(val):
-    if not val:
-        return "UNKNOWN"
-    val_str = str(val).upper().strip().replace(' ', '_')
-    allowed = {"NOT_STARTED", "PLANNED", "IN_PROGRESS", "COMPLETED", "BLOCKED", "DELAYED", "UNKNOWN"}
-    if val_str in allowed:
-        return val_str
-    mappings = {
-        "INPROGRESS": "IN_PROGRESS",
-        "NOTSTARTED": "NOT_STARTED",
-        "ON_HOLD": "BLOCKED",
-        "ONHOLD": "BLOCKED",
-        "ACTIVE": "IN_PROGRESS",
-        "STARTED": "IN_PROGRESS",
-        "COMPLETED": "COMPLETED",
-        "DONE": "COMPLETED",
-        "FINISHED": "COMPLETED",
-    }
-    return mappings.get(val_str, "UNKNOWN")
-
-def clean_confidence_value(val):
-    if val is None:
-        return 0.5
-    val_str = str(val).strip().replace('%', '')
-    try:
-        word_map = {
-            "HIGH": 0.9,
-            "MEDIUM": 0.7,
-            "LOW": 0.4,
-            "CRITICAL": 0.95
-        }
-        if val_str.upper() in word_map:
-            return word_map[val_str.upper()]
-        
-        num = float(val_str)
-        if num > 1.0:
-            num = num / 100.0
-        return min(max(num, 0.0), 1.0)
-    except ValueError:
-        return 0.5
 
 class OrchestratorAgent:
     @classmethod
@@ -153,10 +74,10 @@ class OrchestratorAgent:
             raw_evidence = str(item.get("evidence_text") or item.get("source_sentence") or "").strip()
             raw_confidence = item.get("confidence")
 
-            cleaned_deadline = clean_date_value(raw_deadline)
-            cleaned_progress = clean_decimal_value(item.get("progress_percentage"))
-            cleaned_status = clean_status_value(raw_status)
-            cleaned_confidence = clean_confidence_value(raw_confidence)
+            cleaned_deadline = str(raw_deadline).strip() if raw_deadline and str(raw_deadline).upper() not in ["N/A", "NONE", "NULL", "UNKNOWN", ""] else None
+            cleaned_progress = float(item["progress_percentage"]) if item.get("progress_percentage") is not None else None
+            cleaned_status = str(raw_status).upper().strip().replace(' ', '_') if raw_status else "UNKNOWN"
+            cleaned_confidence = float(raw_confidence) if raw_confidence is not None else 0.8
             
             sql = """INSERT INTO project_activities 
                      (project_id, document_id, activity_name, description, activity_status, progress_percentage, requested_by, owner, mentioned_deadline, source_page, source_section, evidence_text, confidence)
