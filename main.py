@@ -137,6 +137,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"✗ Database connection error: {e}")
 
+    try:
+        from services.langchain_service import LangChainService
+        LangChainService.setup_langsmith_tracing()
+    except Exception:
+        pass
+
     # 2. Silent initialization tasks
     try:
         from services.followup_scheduler import start_scheduler
