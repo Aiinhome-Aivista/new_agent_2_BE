@@ -11,7 +11,6 @@ from core.database import get_db, get_db_connection
 from core.security import decode_access_token
 from api.dependencies.auth import get_current_user, require_roles, verify_project_access
 from services.document_service import DocumentService
-from agents.status_ingestion_agent import StatusIngestionAgent
 from agents.orchestrator_agent import OrchestratorAgent
 from repositories.document_repository import DocumentRepository
 import mysql.connector

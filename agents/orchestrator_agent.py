@@ -1,6 +1,5 @@
 from typing import Callable, Optional
-from agents.status_ingestion_agent import StatusIngestionAgent
-from services.document_processing_pipeline import DocumentProcessingPipeline
+
 
 
 class OrchestratorAgent:
@@ -8,38 +7,18 @@ class OrchestratorAgent:
     def run_workflow(cls, project_id: int, document_id: int, text: str, db_cursor,
                      emit: Optional[Callable[[str, int], None]] = None):
         """
-        Coordinates the document monitoring workflow.
-        Follows the Plan-and-Execute pattern:
-        1. Delegates parsing to StatusIngestionAgent.
-        2. Manages state by inserting basic activities and requests into the database.
-        3. Delegates advanced risk evaluation to RiskEvaluationAgent.
-
-        emit(step_name, progress_percent) — optional SSE callback.
-        If provided, progress events are streamed to the client in real time.
-        If not provided, runs silently (backward compatible with /process endpoint).
+        Coordinates the document monitoring workflow via the LangGraph EvaluationGraph.
+        Document order validation, fact extraction, PMO classification, closure handling,
+        multi-agent risk assessment, and lifecycle updates run in a single unified state machine.
         """
-        def _emit(step: str, pct: int):
-            if emit:
-                emit(step, pct)
-
-        # ── Step 0: Validate Document Order ─────────────────────────────────────
-        from agents.execution_pipeline import TransitionValidator
-        if not TransitionValidator.validate_document_order(db_cursor, project_id, document_id):
-            print(f"Stale document detected (ID {document_id}). Aborting workflow to prevent regressions.")
-            _emit("Stale Document Ignored", 100)
-            return
-
-        # ── Unified Single-Pass Document Pipeline ──────────────────────────────
-        # Replaces the legacy duplicate StatusIngestionAgent pass. Fact extraction,
-        # activity persistence, deterministic classification, and risk evaluation
-        # are performed in a single optimized pass.
         try:
-            DocumentProcessingPipeline.process_document(
+            from agents.risk_evaluation_agent import RiskEvaluationAgent
+            return RiskEvaluationAgent.evaluate_document(
                 project_id=project_id,
                 document_id=document_id,
-                text=text,
+                document_text=text,
                 db_cursor=db_cursor,
-                emit=emit
+                emit=emit,
             )
         except Exception as e:
             print(f"Warning: Multi-Agent risk evaluation failed. Termination handled gracefully. Error: {e}")

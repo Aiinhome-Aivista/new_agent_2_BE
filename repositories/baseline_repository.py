@@ -457,6 +457,10 @@ class BaselineRepository:
                                 wi_copy["scope_item_normalized"] = matching_db.get("scope_item_normalized") or wi_copy.get("name")
                             if "source_document_id" not in wi_copy:
                                 wi_copy["source_document_id"] = matching_db.get("source_document_id")
+                            # Preserve live monitoring and progress status from database
+                            wi_copy["latest_progress"] = matching_db.get("latest_progress")
+                            wi_copy["completion_status"] = matching_db.get("completion_status", "ACTIVE")
+                            wi_copy["scope_type"] = matching_db.get("scope_type", wi_copy.get("scope_type", "IN_SCOPE"))
                         else:
                             if "evidence_text" not in wi_copy or not wi_copy.get("evidence_text"):
                                 wi_copy["evidence_text"] = wi_copy.get("source_quotation")

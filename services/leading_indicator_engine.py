@@ -168,6 +168,8 @@ class LeadingIndicatorEngine:
             document_date = cls.extract_document_date({}, document_text)
         if not document_date and c_start_dt:
             document_date = c_start_dt
+        if document_date and isinstance(document_date, datetime):
+            document_date = document_date.date()
 
         # 3. Match evidence from MoM activities against Work Items & Client Dependencies
         activities = extracted_activities or []

@@ -177,6 +177,12 @@ class Settings(BaseSettings):
     EVAL_JUDGE_MODEL: str = "gemini-3.1-flash-lite"
     EVAL_AUTO_JUDGE_ONLINE: bool = False
 
+    # ── LangSmith Tracing & Observability ─────────────────────────────────────
+    LANGCHAIN_TRACING_V2: bool = False
+    LANGCHAIN_ENDPOINT: str = "https://api.smith.langchain.com"
+    LANGCHAIN_API_KEY: str = ""
+    LANGCHAIN_PROJECT: str = "Agent-12"
+
     class Config:
         env_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
         extra = "ignore"

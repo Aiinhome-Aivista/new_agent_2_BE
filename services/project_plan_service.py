@@ -146,7 +146,7 @@ class ProjectPlanService:
         cls._ensure_tables(db_conn_or_cursor)
 
         # 1. Fetch baseline data if not supplied
-        if not baseline_data:
+        if not baseline_data or not (baseline_data.get("work_items") or baseline_data.get("scope_items")):
             from services.final_baseline_service import FinalBaselineService
             # Try to load existing artifact or payload
             try:
@@ -156,6 +156,16 @@ class ProjectPlanService:
                         baseline_data = json.load(f)
             except Exception:
                 baseline_data = {}
+
+        if not baseline_data or not (baseline_data.get("work_items") or baseline_data.get("scope_items")):
+            try:
+                from repositories.baseline_repository import BaselineRepository
+                conn = db_conn_or_cursor._connection if hasattr(db_conn_or_cursor, "_connection") else db_conn_or_cursor
+                b_details = BaselineRepository.get_latest_baseline_details(conn, project_id)
+                if b_details:
+                    baseline_data = b_details
+            except Exception as e:
+                pass
 
         b_summary = baseline_data.get("summary", {})
         b_contract = baseline_data.get("contract", {})

@@ -10,6 +10,7 @@ Provides:
 5. Zero-regression compatibility for all existing agents and services
 """
 
+import os
 from typing import Type, TypeVar, Optional, Any, Dict, List
 import logging
 from pydantic import BaseModel
@@ -22,6 +23,34 @@ T = TypeVar("T", bound=BaseModel)
 
 class LangChainService:
     _cached_models: Dict[str, Any] = {}
+    _langsmith_initialized: bool = False
+
+    @classmethod
+    def setup_langsmith_tracing(cls) -> bool:
+        """
+        Configures environment variables for native LangSmith tracing across
+        all LangChain LCEL chains and LangGraph workflows.
+        Activates when LANGCHAIN_TRACING_V2 is enabled or an API key is present.
+        """
+        tracing_enabled = (
+            os.getenv("LANGCHAIN_TRACING_V2", "").lower() in ("true", "1")
+            or getattr(settings, "LANGCHAIN_TRACING_V2", False)
+            or bool(os.getenv("LANGCHAIN_API_KEY", "") or getattr(settings, "LANGCHAIN_API_KEY", ""))
+        )
+        if tracing_enabled:
+            os.environ["LANGCHAIN_TRACING_V2"] = "true"
+            endpoint = os.getenv("LANGCHAIN_ENDPOINT") or getattr(settings, "LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com") or "https://api.smith.langchain.com"
+            os.environ["LANGCHAIN_ENDPOINT"] = endpoint
+            project = os.getenv("LANGCHAIN_PROJECT") or getattr(settings, "LANGCHAIN_PROJECT", "Agent-12") or "Agent-12"
+            os.environ["LANGCHAIN_PROJECT"] = project
+            api_key = os.getenv("LANGCHAIN_API_KEY") or getattr(settings, "LANGCHAIN_API_KEY", "")
+            if api_key:
+                os.environ["LANGCHAIN_API_KEY"] = api_key
+            if not cls._langsmith_initialized:
+                logger.info(f"[LangSmith] Native tracing active -> Project: {project}, Endpoint: {endpoint}")
+                cls._langsmith_initialized = True
+            return True
+        return False
 
     @classmethod
     def get_chat_model(
@@ -33,6 +62,7 @@ class LangChainService:
         Returns a configured LangChain ChatModel instance.
         Defaults to ChatGoogleGenerativeAI backed by settings.GEMINI_API_KEY.
         """
+        cls.setup_langsmith_tracing()
         provider = str(getattr(settings, "LLM_PROVIDER", "gemini")).strip().lower()
         effective_model = model_name or settings.GEMINI_MODEL or "gemini-flash-lite-latest"
         cache_key = f"{provider}:{effective_model}:{temperature}"
