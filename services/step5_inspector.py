@@ -90,15 +90,30 @@ class Step5Inspector:
         project_id: int,
         document_id: int,
         doc_name: str,
-        step4_artifact: dict,
-        step4_json_path: str,
-        step4_log_path: str,
-        run_id: str,
-        timestamp_str: str,
-        logs_dir: str,
+        step4_artifact: Optional[dict] = None,
+        step4_json_path: Optional[str] = None,
+        step4_log_path: Optional[str] = None,
+        run_id: str = "",
+        timestamp_str: str = "",
+        logs_dir: Optional[str] = None,
         mode: str = "DRY_RUN",
         db_conn: Any = None,
+        **kwargs: Any,
     ) -> dict:
+        if logs_dir is None:
+            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            logs_dir = os.path.join(backend_root, "logs")
+        try:
+            os.makedirs(logs_dir, exist_ok=True)
+        except Exception:
+            pass
+
+        step4_artifact = step4_artifact or {}
+        if not step4_json_path:
+            step4_json_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.json")
+        if not step4_log_path:
+            step4_log_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.log")
+
         t_start = time.time()
         logger = Step5Logger(project_id, document_id, timestamp_str, log_dir=logs_dir)
 

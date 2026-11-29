@@ -47,17 +47,20 @@ class RiskLifecycleService:
         project_id: int,
         document_id: int,
         doc_name: str,
-        step4_artifact: dict,
-        step7_artifact: dict,
+        step4_artifact: Optional[dict] = None,
+        step7_artifact: Optional[dict] = None,
         step9_artifact: Optional[dict] = None,
         run_id: str = "baseline_run",
         logs_dir: Optional[str] = None,
+        **kwargs: Any,
     ) -> dict:
         """
         EL Upload: Phase 1 Initial Contractual Risk Assessment.
         Identifies contractual risks directly from verified EL evidence.
         Strict rule: Zero speculation on unobserved operational progress.
         """
+        step4_artifact = step4_artifact or {}
+        step7_artifact = step7_artifact or {}
         timestamp_utc = datetime.now(timezone.utc).isoformat()
         lifecycle_dir = cls.get_lifecycle_dir(project_id, logs_dir)
 

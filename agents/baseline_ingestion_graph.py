@@ -393,6 +393,7 @@ def node_scope_structuring(state: BaselineIngestionState) -> BaselineIngestionSt
             document_id = state['document_id']
             doc_name = state.get('doc_name', 'demo_EL.docx')
             diagnostic_artifact = state.get('diagnostic_artifact') or {}
+            raw_candidates = state.get('raw_candidates') or diagnostic_artifact.get('step3_candidate_extraction', {}).get('candidates', [])
             run_id = state.get('run_id', '')
             timestamp_str = state.get('timestamp_str', '')
             logs_dir = state.get('logs_dir', '')
@@ -400,11 +401,17 @@ def node_scope_structuring(state: BaselineIngestionState) -> BaselineIngestionSt
             if logger:
                 logger.step_start(4, "Scope Item Classification & Structuring")
 
+            step3_json_path = os.path.join(logs_dir, f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json") if logs_dir else ""
+            step3_log_path = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log") if logs_dir else ""
+
             step4_results = Step4Inspector.execute_inspection(
                 project_id=project_id,
                 document_id=document_id,
                 doc_name=doc_name,
+                raw_candidates=raw_candidates,
                 step3_artifact=diagnostic_artifact,
+                step3_json_path=step3_json_path,
+                step3_log_path=step3_log_path,
                 run_id=run_id,
                 timestamp_str=timestamp_str,
                 logs_dir=logs_dir,

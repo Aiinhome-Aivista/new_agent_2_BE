@@ -44,18 +44,35 @@ class Step10Inspector:
         project_id: int,
         document_id: int,
         doc_name: str,
-        step4_artifact: dict,
-        step5_artifact: dict,
-        step6_artifact: dict,
-        step7_artifact: dict,
-        step8_artifact: dict,
-        step9_artifact: dict,
+        step4_artifact: Optional[dict] = None,
+        step5_artifact: Optional[dict] = None,
+        step6_artifact: Optional[dict] = None,
+        step7_artifact: Optional[dict] = None,
+        step8_artifact: Optional[dict] = None,
+        step9_artifact: Optional[dict] = None,
         initial_risk_assessment: Optional[dict] = None,
         run_id: str = "run_step10",
         timestamp_str: str = "20261029_000000",
         logs_dir: Optional[str] = None,
         mode: str = "DRY_RUN",
+        **kwargs: Any,
     ) -> dict:
+        if logs_dir is None:
+            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            logs_dir = os.path.join(backend_root, "logs")
+        try:
+            os.makedirs(logs_dir, exist_ok=True)
+        except Exception:
+            pass
+
+        step4_artifact = step4_artifact or {}
+        step5_artifact = step5_artifact or {}
+        step6_artifact = step6_artifact or {}
+        step7_artifact = step7_artifact or {}
+        step8_artifact = step8_artifact or {}
+        step9_artifact = step9_artifact or {}
+        initial_risk_assessment = initial_risk_assessment or {}
+
         t_start = time.time()
         logger = Step10Logger(project_id, document_id, timestamp_str, log_dir=logs_dir)
 

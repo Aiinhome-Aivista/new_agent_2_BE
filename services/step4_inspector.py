@@ -575,13 +575,15 @@ class Step4Inspector:
         project_id: int,
         document_id: int,
         doc_name: str,
-        raw_candidates: List[Dict],
-        step3_json_path: str,
-        step3_log_path: str,
-        run_id: str,
-        timestamp_str: str,
+        raw_candidates: Optional[List[Dict]] = None,
+        step3_json_path: Optional[str] = None,
+        step3_log_path: Optional[str] = None,
+        run_id: str = "",
+        timestamp_str: str = "",
         logs_dir: Optional[str] = None,
         index_to_chunk: Optional[Dict[int, Any]] = None,
+        step3_artifact: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """
         Executes Step 4 Scope Classification & Structuring under inspection mode,
@@ -594,6 +596,18 @@ class Step4Inspector:
             os.makedirs(logs_dir, exist_ok=True)
         except Exception:
             pass
+
+        if raw_candidates is None:
+            if step3_artifact and isinstance(step3_artifact, dict):
+                raw_candidates = step3_artifact.get("step3_candidate_extraction", {}).get("candidates", [])
+            else:
+                raw_candidates = []
+
+        if not step3_json_path:
+            step3_json_path = os.path.join(logs_dir, f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json")
+
+        if not step3_log_path:
+            step3_log_path = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log")
 
         logger = Step4Logger(project_id, document_id, timestamp_str, log_dir=logs_dir)
         t_start = time.time()

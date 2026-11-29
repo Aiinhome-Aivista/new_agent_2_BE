@@ -108,3 +108,90 @@ def test_04_error_short_circuit_in_graph():
     assert final_state.get('pipeline_error') is not None
     assert "node_parse_document" in final_state['pipeline_error']
     assert final_state.get('is_completed') is False
+
+
+def test_05_node_scope_structuring_execution():
+    """Verify node_scope_structuring correctly calls Step4Inspector with step3_artifact and raw_candidates."""
+    from agents.baseline_ingestion_graph import node_scope_structuring
+    from services.step4_inspector import Step4Inspector
+
+    mock_candidates = [
+        {
+            "candidate_id": "cand_001",
+            "name": "Design User Authentication Module",
+            "description": "Vendor shall design OAuth2 flow",
+            "section": "Project Scope and Deliverables",
+            "scope_type": "DELIVERABLE",
+            "source_locator": "chunk_0",
+            "chunk_index": 0,
+            "provenance_status": "VERIFIED",
+            "verification_status": "VERIFIED",
+            "evidence_text": "Vendor shall design OAuth2 flow",
+            "evidence_snippet": "Vendor shall design OAuth2 flow",
+            "evidence_offset_start": 0,
+            "evidence_offset_end": 31,
+        }
+    ]
+
+    mock_logger = MagicMock()
+    mock_emit = MagicMock()
+
+    state: BaselineIngestionState = {
+        'project_id': 10,
+        'document_id': 13,
+        'doc_name': 'demo_EL.docx',
+        'raw_candidates': mock_candidates,
+        'diagnostic_artifact': {
+            'step3_candidate_extraction': {
+                'total_canonical_candidates': 1,
+                'candidates': mock_candidates,
+            }
+        },
+        'run_id': 'test_run_123',
+        'timestamp_str': '20261130_000000',
+        'logs_dir': os.path.join(os.path.dirname(__file__), '..', 'logs'),
+        'logger': mock_logger,
+        'emit': mock_emit,
+        'pipeline_error': None,
+    }
+
+    updated_state = node_scope_structuring(state)
+    assert updated_state.get('pipeline_error') is None, f"Unexpected error: {updated_state.get('pipeline_error')}"
+    assert 'step4_results' in updated_state
+    assert updated_state['step4_results']['verdict'] in ("STEP_4_VALIDATION_PASSED", "STEP_4_VALIDATION_PASSED_WITH_WARNINGS")
+
+
+def test_06_step4_inspector_accepts_step3_artifact_and_arbitrary_kwargs():
+    """Verify Step4Inspector.execute_inspection handles step3_artifact, missing raw_candidates, and **kwargs gracefully."""
+    from services.step4_inspector import Step4Inspector
+
+    mock_candidates = [
+        {
+            "candidate_id": "cand_002",
+            "name": "Weekly Progress Status Reports",
+            "description": "Provide weekly progress reports to steering committee",
+            "section": "Governance",
+            "scope_type": "DELIVERABLE",
+            "source_locator": "chunk_1",
+            "chunk_index": 1,
+            "provenance_status": "VERIFIED",
+            "verification_status": "VERIFIED",
+            "evidence_text": "Provide weekly progress reports",
+            "evidence_snippet": "Provide weekly progress reports",
+        }
+    ]
+
+    res = Step4Inspector.execute_inspection(
+        project_id=10,
+        document_id=13,
+        doc_name="demo_EL.docx",
+        step3_artifact={"step3_candidate_extraction": {"candidates": mock_candidates}},
+        run_id="test_run_456",
+        timestamp_str="20261130_000000",
+        unexpected_future_kwarg="should_not_crash",
+    )
+
+    assert res is not None
+    assert "step4_artifact" in res
+    assert res["total_candidates"] == 1
+
