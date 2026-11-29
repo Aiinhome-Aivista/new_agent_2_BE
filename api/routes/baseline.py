@@ -961,6 +961,19 @@ def trigger_followup_reminders(
     return res
 
 
+@router.post("/sweep/trigger")
+def trigger_temporal_sweep(
+    project_id: int,
+    sweep_type: str = Query("ALL", description="Type of sweep to execute: ALL, STALE_SILENCE, or DUE_DELIVERABLES"),
+    target_date: Optional[str] = Query(None, description="ISO Date format YYYY-MM-DD for sweep"),
+    current_user: dict = Depends(require_roles(["ADMIN", "ENGAGEMENT_MANAGER", "PROJECT_LEAD"])),
+    db: mysql.connector.connection.MySQLConnection = Depends(get_db)
+):
+    verify_project_access(project_id, current_user, db)
+    from agents.temporal_sweep_graph import run_temporal_sweep
+    return run_temporal_sweep(sweep_date=target_date, sweep_type=sweep_type, project_id=project_id)
+
+
 
 @router.get("/step10-analysis")
 def get_step10_analysis(

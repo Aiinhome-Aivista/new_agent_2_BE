@@ -1739,7 +1739,8 @@ def node_persist_tracker_items(state: EvaluationState) -> EvaluationState:
                 if oos_alert_rule.get('send_email') and item_risk_score >= oos_alert_rule.get('min_score_threshold', 70):
                     AlertingAgent.dispatch_alert(
                         project_id, f"Scope Creep Risk: {card_title}",
-                        full_reasoning, stakeholders, db_cursor=db_cursor
+                        full_reasoning, stakeholders, db_cursor=db_cursor,
+                        is_out_of_scope=True, risk_score=item_risk_score, requires_hitl=True
                     )
 
             # 4. Persist Timeline Deliverable risks
@@ -1822,7 +1823,8 @@ def node_persist_tracker_items(state: EvaluationState) -> EvaluationState:
                     if delay_alert_rule.get('send_email') and item_risk_score >= delay_alert_rule.get('min_score_threshold', 70):
                         AlertingAgent.dispatch_alert(
                             project_id, f"Delay Risk: {card_title}",
-                            full_reasoning, stakeholders, db_cursor=db_cursor
+                            full_reasoning, stakeholders, db_cursor=db_cursor,
+                            is_out_of_scope=False, risk_score=item_risk_score, requires_hitl=(item_risk_score >= 80)
                         )
 
             # 5. Risk resolution suggestions & milestone completions

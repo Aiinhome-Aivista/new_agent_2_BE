@@ -695,6 +695,34 @@ class ReconciliationRiskSchema(BaseModel):
     )]
 
 
+class CriticFeedbackSchema(BaseModel):
+    """Output schema for Critic review in ReflexionReconcilerGraph."""
+    decision: Annotated[
+        Literal["AGREED", "NEEDS_REVISION"],
+        Field(description="AGREED if the risk assessment is thoroughly grounded and accurate; NEEDS_REVISION if there are flaws, misattributions, or score discrepancies.")
+    ]
+    critique_points: Annotated[
+        List[str],
+        Field(default_factory=list, description="Specific critique items challenging the draft (e.g. scope alignment, RACI ownership, severity consistency).")
+    ]
+    suggested_risk_score: Annotated[
+        Optional[int],
+        Field(default=None, ge=0, le=100, description="Suggested corrected risk score if contested.")
+    ]
+    suggested_risk_category: Annotated[
+        Optional[Literal["SCOPE_CREEP", "DELAY", "MISSING_DELIVERABLE", "DEPENDENCY", "STAKEHOLDER", "GENERAL"]],
+        Field(default=None, description="Suggested category if misclassified.")
+    ]
+    suggested_out_of_scope: Annotated[
+        Optional[bool],
+        Field(default=None, description="Suggested out_of_scope flag if misclassified.")
+    ]
+    confidence_in_critique: Annotated[
+        float,
+        Field(ge=0.0, le=1.0, default=0.9, description="Critic confidence in this evaluation.")
+    ]
+
+
 # ══════════════════════════════════════════════════════════════
 # EMAIL ALERTING (AlertingAgent)
 # ══════════════════════════════════════════════════════════════

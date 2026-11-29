@@ -132,6 +132,81 @@ Output the finalized assessment as a valid JSON object with the same schema. Fix
 }}
 """
 
+def get_critic_review_prompt(
+    procedural_rules: str,
+    actor_draft: str,
+    item_type: str,
+    item_desc: str,
+    item_evidence: str,
+    baseline_evidence: str,
+    plan_context: str = "",
+) -> str:
+    plan_section = f"\nStructured Project Plan Context:\n{plan_context}\n" if plan_context else ""
+    return f"""You are a Senior Project Assurance Auditor and Contract Critic.
+Your job is to rigorously challenge the Actor's draft risk assessment against the contract baseline and factual evidence.
+
+Item Type: {item_type}
+Item Description:
+{item_desc}
+
+Item Evidence from Meeting/Update:
+{item_evidence}
+
+Contract Baseline Evidence (from signed contract/EL/IFA):
+{baseline_evidence}
+{plan_section}
+Procedural Rules:
+{procedural_rules}
+
+Actor's Proposed Draft Assessment:
+{actor_draft}
+
+Audit Challenge Checklist:
+1. Scope Attribution: If Actor marked "is_out_of_scope: true", is this truly outside the contract scope, or is it an elaboration/implementation detail of an in-scope deliverable?
+2. Blocker & Root Cause Ownership: If this is an activity delay or blocker, who is responsible? (e.g., if client hasn't provided Azure Dev/UAT environment or approvals, it is a Client Blocker / Dependency, NOT vendor negligence).
+3. Risk Score Calibration: Is the 0-100 score mathematically justified? Over-scoring or under-scoring must be contested.
+4. Category & Consistency: Is risk_level consistent with risk_score? Does risk_category accurately reflect the true failure mode?
+
+If the Actor's draft is solid, fully grounded, and defensible, return decision="AGREED".
+If there is any flaw, unjustified score, or misattribution, return decision="NEEDS_REVISION" with specific critique points.
+"""
+
+def get_actor_revision_prompt(
+    procedural_rules: str,
+    actor_draft: str,
+    critique_feedback: str,
+    item_type: str,
+    item_desc: str,
+    item_evidence: str,
+    baseline_evidence: str,
+    plan_context: str = "",
+) -> str:
+    plan_section = f"\nStructured Project Plan Context:\n{plan_context}\n" if plan_context else ""
+    return f"""You are an expert contract risk evaluator.
+Your previous draft risk assessment was audited and challenged by the Senior Project Assurance Critic.
+
+Procedural Rules:
+{procedural_rules}
+
+Item Type: {item_type}
+{item_desc}
+
+Item Evidence from Meeting/Update:
+{item_evidence}
+
+Contract Baseline Evidence:
+{baseline_evidence}
+{plan_section}
+Your Previous Draft:
+{actor_draft}
+
+Critic's Specific Challenge & Feedback:
+{critique_feedback}
+
+Task:
+Carefully address each of the Critic's challenge points. Revise your assessment to correct any misattributions, recalibrate the risk score, and ensure rock-solid evidence citations. Output the revised assessment matching ReconciliationRiskSchema.
+"""
+
 # ==========================================
 # RISK EVALUATION AGENT PROMPTS
 # ==========================================

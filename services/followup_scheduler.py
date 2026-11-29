@@ -249,64 +249,31 @@ def process_followup_for_item(connection: Any, cursor: Any, item: Dict[str, Any]
 def run_followup_checks(target_date: Optional[str] = None) -> Dict[str, Any]:
     """
     Scans the database for active scope items due on target_date (defaults to today)
-    and dispatches reminders to Team Leads and Engagement Managers.
+    and dispatches reminders to Team Leads and Engagement Managers via TemporalSweepGraph.
     """
-    logger.info("Executing automated follow-up reminder checks...")
+    logger.info("Executing automated follow-up reminder checks via TemporalSweepGraph...")
     
     if not target_date:
         target_date = datetime.date.today().isoformat()
-        
-    conn = get_db_connection()
-    if not conn:
-        logger.error("Could not obtain database connection for follow-up checks.")
-        return {"success": False, "error": "Database connection failed"}
-        
+
     try:
-        cursor = conn.cursor(dictionary=True)
-        
-        # Select active scope items due on target_date
-        cursor.execute("""
-            SELECT id, project_id, name, deadline, completion_status 
-            FROM scope_items 
-            WHERE deadline = %s AND completion_status = 'ACTIVE'
-        """, (target_date,))
-        due_items = cursor.fetchall()
-        
-        logger.info(f"Found {len(due_items)} active scope items due on {target_date}.")
-        
-        items_processed = 0
-        total_emails_sent = 0
-        
-        for item in due_items:
-            # We wrap single items in their own try-block so a failure in one doesn't crash the whole batch
-            try:
-                emails_sent = process_followup_for_item(conn, cursor, item, target_date)
-                if emails_sent > 0:
-                    conn.commit()
-                    items_processed += 1
-                    total_emails_sent += emails_sent
-            except Exception as e:
-                conn.rollback()
-                logger.error(f"Failed processing item {item.get('id')}: {e}")
-                
-        cursor.close()
-        
+        from agents.temporal_sweep_graph import run_temporal_sweep
+        report = run_temporal_sweep(
+            sweep_date=target_date,
+            sweep_type="DUE_DELIVERABLES",
+        )
         return {
-            "success": True,
-            "target_date": target_date,
-            "due_items_found": len(due_items),
-            "items_processed": items_processed,
-            "emails_sent": total_emails_sent
+            "success": report.get("success", True),
+            "target_date": report.get("target_date", target_date),
+            "due_items_found": report.get("due_items_found", 0),
+            "items_processed": report.get("items_processed", 0),
+            "emails_sent": report.get("emails_sent", 0),
+            "sweep_id": report.get("sweep_id"),
+            "duration_seconds": report.get("duration_seconds", 0),
         }
-        
-    except Exception as e:
-        logger.error(f"Exception during follow-up checks execution: {e}")
-        return {"success": False, "error": str(e)}
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+    except Exception as graph_err:
+        logger.error(f"TemporalSweepGraph invocation failed: {graph_err}")
+        return {"success": False, "error": str(graph_err)}
 
 def run_drive_sync_job() -> None:
     """
@@ -344,25 +311,27 @@ def run_onedrive_sync_job() -> None:
 def run_stale_project_sweep_job() -> None:
     """
     Scheduled sweep for stale projects ('silence check').
-    Evaluates active projects against their latest MoM/progress date.
+    Evaluates active projects against their latest MoM/progress date using TemporalSweepGraph.
     """
-    logger.info("Starting scheduled stale projects sweep...")
-    conn = None
+    logger.info("Starting scheduled stale projects sweep via TemporalSweepGraph...")
     try:
-        from services.leading_indicator_engine import LeadingIndicatorEngine
-        conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
-        alerts = LeadingIndicatorEngine.evaluate_stale_projects(cursor)
-        conn.commit()
-        logger.info("Stale projects sweep completed. Generated %d alert(s).", len(alerts))
-    except Exception as e:
-        logger.error("Error during stale projects sweep: %s", e)
-    finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        from agents.temporal_sweep_graph import run_temporal_sweep
+        report = run_temporal_sweep(sweep_type="STALE_SILENCE")
+        logger.info(
+            "TemporalSweepGraph stale projects sweep completed: %d alert(s) generated in %s seconds.",
+            report.get("stale_projects_alerted", 0),
+            report.get("duration_seconds", 0),
+        )
+    except Exception as graph_err:
+        logger.error("TemporalSweepGraph stale sweep failed: %s", graph_err)
+
+
+def run_unified_morning_sweep(sweep_date: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Executes a unified morning temporal sweep (stale silence + due deliverables) in a single pass.
+    """
+    from agents.temporal_sweep_graph import run_temporal_sweep
+    return run_temporal_sweep(sweep_date=sweep_date, sweep_type="ALL")
 
 
 def start_scheduler():

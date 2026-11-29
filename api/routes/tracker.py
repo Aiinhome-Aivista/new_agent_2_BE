@@ -382,3 +382,64 @@ def complete_project_risks(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to complete project risk lifecycle: {str(e)}")
+
+
+class HitlDecisionRequest(BaseModel):
+    decision: str  # "APPROVED" or "REJECTED"
+    comments: Optional[str] = None
+
+
+@router.get("/hitl/checkpoints")
+def list_hitl_checkpoints(
+    project_id: int,
+    status: Optional[str] = "ALL",
+    current_user: dict = Depends(get_current_user),
+    db: mysql.connector.connection.MySQLConnection = Depends(get_db)
+):
+    """Lists staged Human-in-the-Loop approval checkpoints for high-risk scope additions."""
+    try:
+        verify_project_access(project_id, current_user, db)
+        from agents.hitl_decision_graph import get_hitl_checkpoints
+        items = get_hitl_checkpoints(project_id=project_id, status_filter=status)
+        return {"success": True, "data": items, "count": len(items)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch HITL checkpoints: {str(e)}")
+
+
+@router.post("/hitl/{checkpoint_id}/decide")
+def submit_checkpoint_decision(
+    project_id: int,
+    checkpoint_id: str,
+    req: HitlDecisionRequest,
+    current_user: dict = Depends(require_roles(["ADMIN", "ENGAGEMENT_MANAGER", "PROJECT_LEAD"])),
+    db: mysql.connector.connection.MySQLConnection = Depends(get_db)
+):
+    """Submits Engagement Manager / Legal sign-off (APPROVED or REJECTED) on a staged scope alert checkpoint."""
+    try:
+        verify_project_access(project_id, current_user, db)
+        decision_upper = req.decision.strip().upper()
+        if decision_upper not in ("APPROVED", "REJECTED"):
+            raise HTTPException(status_code=400, detail="Decision must be 'APPROVED' or 'REJECTED'.")
+
+        reviewer = current_user.get("name") or current_user.get("email") or "Engagement Manager"
+        from agents.hitl_decision_graph import submit_hitl_decision
+        result = submit_hitl_decision(
+            checkpoint_id=checkpoint_id,
+            decision=decision_upper,
+            decided_by=reviewer,
+            comments=req.comments,
+        )
+        if not result.get("success"):
+            raise HTTPException(status_code=400, detail=result.get("error", "Decision submission failed."))
+
+        return {
+            "success": True,
+            "message": f"Checkpoint {checkpoint_id} marked as {decision_upper}",
+            "data": result,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to process HITL decision: {str(e)}")

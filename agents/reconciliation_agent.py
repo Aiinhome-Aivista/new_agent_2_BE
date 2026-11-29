@@ -126,40 +126,25 @@ class ReconciliationAgent:
         else:
             item_desc = str(item)
 
-        # 4. Draft Phase (Reflexion step 1) with LangChain Structured Output
-        from core.prompts import get_reconciliation_draft_prompt
-        from agents.llm_schemas import ReconciliationRiskSchema
-        draft_prompt = get_reconciliation_draft_prompt(
-            procedural_rules=context.get("procedural_rules", ""),
-            item_type=item_type,
-            item_desc=item_desc,
-            item_evidence=item.get("evidence_text", "N/A"),
-            baseline_evidence=evidence_text if evidence_text.strip() else "No direct baseline evidence found for this item.",
-            plan_context=plan_context_text,
-        )
+        # 4. Execute LangGraph Reflexion Reconciler Graph (Actor-Critic Self-Correction Loop)
+        from agents.reflexion_reconciler_graph import run_reflexion_reconciler
         try:
-            draft_res = LLMService.generate_structured(draft_prompt, ReconciliationRiskSchema)
-            draft = draft_res.model_dump() if isinstance(draft_res, ReconciliationRiskSchema) else draft_res
-        except Exception as e:
-            print(f"[ReconciliationAgent] Draft structured error: {e}. Falling back to generate_json.")
-            draft = LLMService.generate_json(draft_prompt)
-        
-        # 5. Verify Phase (Reflexion step 2) — cross-check with rules using LangChain Structured Output
-        from core.prompts import get_reconciliation_verify_prompt
-        verify_prompt = get_reconciliation_verify_prompt(
-            procedural_rules=context.get("procedural_rules", ""),
-            draft=draft,
-            baseline_evidence=evidence_text if evidence_text.strip() else "No baseline evidence found.",
-            plan_context=plan_context_text,
-        )
-        try:
-            verify_res = LLMService.generate_structured(verify_prompt, ReconciliationRiskSchema)
-            finalized = verify_res.model_dump() if isinstance(verify_res, ReconciliationRiskSchema) else verify_res
-        except Exception as e:
-            print(f"[ReconciliationAgent] Verify structured error: {e}. Falling back to generate_json.")
-            finalized = LLMService.generate_json(verify_prompt)
-        
-        # 6. Post-process: ensure valid risk format
+            finalized = run_reflexion_reconciler(
+                project_id=project_id,
+                item=item,
+                item_type=item_type,
+                procedural_rules=context.get("procedural_rules", ""),
+                item_desc=item_desc,
+                item_evidence=item.get("evidence_text", "N/A"),
+                baseline_evidence=evidence_text if evidence_text.strip() else "No direct baseline evidence found for this item.",
+                plan_context=plan_context_text,
+                max_revisions=1,
+            )
+        except Exception as graph_err:
+            print(f"[ReconciliationAgent] ReflexionReconcilerGraph error: {graph_err}.")
+            finalized = {}
+
+        # 5. Post-process: ensure valid risk format
         if not isinstance(finalized, dict):
             finalized = {}
         try:
