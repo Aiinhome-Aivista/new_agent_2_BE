@@ -9,6 +9,7 @@ Verifies:
 5. Error recovery and graceful short-circuiting.
 """
 
+import os
 import pytest
 from unittest.mock import patch, MagicMock
 from agents.baseline_ingestion_graph import (
@@ -194,4 +195,36 @@ def test_06_step4_inspector_accepts_step3_artifact_and_arbitrary_kwargs():
     assert res is not None
     assert "step4_artifact" in res
     assert res["total_candidates"] == 1
+
+
+def test_07_final_baseline_service_builds_cleanly_with_staffing_roles():
+    """Verify FinalBaselineService.build_final_baseline handles staffing roles and regex patterns without NameError."""
+    from services.final_baseline_service import FinalBaselineService
+
+    mock_step_data = {
+        4: {'json_data': {'structured_records': [{'candidate_id': 'c1', 'name': 'Project Manager', 'description': 'Client PM role', 'role': 'CLIENT'}]}},
+        5: {'json_data': {'proposed_scope_items_preview': []}},
+        6: {'json_data': {'traceability_matrix': []}},
+        7: {'json_data': {'findings': []}},
+        8: {'json_data': {'dependencies_preview': [{'candidate_id': 'd1', 'name': 'Integration Manager', 'description': 'Oversee integration'}]}},
+        9: {'json_data': {'recurring_commitments': []}},
+        10: {'json_data': {}},
+    }
+
+    logs_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
+    res = FinalBaselineService.build_final_baseline(
+        project_id=10,
+        document_id=13,
+        doc_name="demo_EL.docx",
+        run_id="test_run_final",
+        execution_mode="DRY_RUN",
+        step_data=mock_step_data,
+        logs_dir=logs_dir,
+    )
+
+    assert res is not None
+    assert "readiness_status" in res
+    assert "summary" in res
+    assert res["summary"]["canonical_candidates"] >= 0
+
 

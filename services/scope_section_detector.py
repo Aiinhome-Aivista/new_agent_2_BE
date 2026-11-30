@@ -372,7 +372,10 @@ class ScopeSectionDetector:
                 "milestones as per which invoices for fees shall be raised",
                 "level of escalation", "sl. no", "milestones"
             }
-            if any(any(hdr in c.lower() for hdr in structural_table_headers) for c in cells):
+            # Only treat as a table header row when cells are short column headers (not long body rows)
+            if cells and all(len(c) <= 75 for c in cells) and any(
+                any(hdr in c.lower() for hdr in structural_table_headers) for c in cells
+            ):
                 return True, clean, 0.95
 
         # 3. Explicit module view division markers (e.g., * Functional Scope:, * **Admin View:**, * **User or Employee View:**)
@@ -469,6 +472,7 @@ class ScopeSectionDetector:
         current_inferred = True
         current_section_source = "Document Start"
         section_hierarchy: List[str] = ["General"]
+        current_in_appendix = False
 
         new_chunks = []
         detected_sections_set = set()
@@ -484,6 +488,8 @@ class ScopeSectionDetector:
             for meta_val in metadata.values():
                 if meta_val and isinstance(meta_val, str):
                     clean_meta = meta_val.strip()
+                    if re.match(r"^(?:Appendix|Annexure|Exhibit|Schedule)\b", clean_meta, re.IGNORECASE):
+                        current_in_appendix = True
                     matched = cls.match_heading_to_section(clean_meta)
                     if matched:
                         meta_section, current_confidence = matched
@@ -492,7 +498,7 @@ class ScopeSectionDetector:
                         break
             if meta_section:
                 current_section = meta_section
-                section_hierarchy = [current_section]
+                section_hierarchy = ["Appendix", current_section] if current_in_appendix and current_section != "General" else [current_section]
                 detected_sections_set.add(current_section)
 
             lines = text.split("\n")
@@ -503,6 +509,12 @@ class ScopeSectionDetector:
                 is_heading, heading_text, heading_conf = cls.is_structural_heading(line)
                 
                 if is_heading:
+                    if re.match(r"^(?:Appendix|Annexure|Exhibit)\b", heading_text, re.IGNORECASE):
+                        current_in_appendix = True
+                    # Contract validity / standalone term at end is outside appendix role lists
+                    if re.match(r"^(?:Contract|Agreement)\s+(?:will\s+be\s+valid\s+till|validity\s+period|term)\b", heading_text, re.IGNORECASE):
+                        current_in_appendix = False
+
                     matched = cls.match_heading_to_section(heading_text)
                     if matched:
                         matched_section, match_conf = matched
@@ -525,6 +537,7 @@ class ScopeSectionDetector:
                                         "parent_section": parent_sec,
                                         "section_source": current_section_source,
                                         "section_hierarchy": list(section_hierarchy),
+                                        "in_appendix": current_in_appendix,
                                     })
                                     subchunk_idx += 1
                                     current_subchunk_lines = []
@@ -539,7 +552,9 @@ class ScopeSectionDetector:
                             if matched_section in ("Functional Scope", "Technical Scope") and "Scope of Work" in section_hierarchy:
                                 section_hierarchy = ["Scope of Work", matched_section]
                             elif matched_section in ("Client Responsibilities", "Responsibilities") and "Responsibilities" in section_hierarchy:
-                                section_hierarchy = ["Responsibilities", matched_section]
+                                section_hierarchy = ["Appendix", "Responsibilities", matched_section] if current_in_appendix else ["Responsibilities", matched_section]
+                            elif current_in_appendix and matched_section != "General":
+                                section_hierarchy = ["Appendix", matched_section]
                             else:
                                 section_hierarchy = [matched_section]
                             detected_sections_set.add(current_section)
@@ -568,6 +583,7 @@ class ScopeSectionDetector:
                                         "parent_section": parent_sec,
                                         "section_source": current_section_source,
                                         "section_hierarchy": list(section_hierarchy),
+                                        "in_appendix": current_in_appendix,
                                     })
                                     subchunk_idx += 1
                                     current_subchunk_lines = []
@@ -575,7 +591,7 @@ class ScopeSectionDetector:
                             current_confidence = 0.50
                             current_inferred = True
                             current_section_source = heading_text
-                            section_hierarchy = [fallback_sec]
+                            section_hierarchy = ["Appendix", fallback_sec] if current_in_appendix else [fallback_sec]
                             detected_sections_set.add(current_section)
                         elif heading_conf >= 0.85:
                             current_section_source = heading_text
@@ -598,6 +614,7 @@ class ScopeSectionDetector:
                         "parent_section": parent_sec,
                         "section_source": current_section_source,
                         "section_hierarchy": list(section_hierarchy),
+                        "in_appendix": current_in_appendix,
                     })
                     subchunk_idx += 1
 

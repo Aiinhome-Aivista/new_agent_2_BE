@@ -69,14 +69,21 @@ class WorkPackageService:
             name = (r.get("name") or r.get("item_name") or "").strip()
             desc = (r.get("description") or "").strip()
             comb = f"{name} {desc}".lower()
+            rec_cat = (r.get("record_category") or "").upper()
+            scope_st = (r.get("scope_type") or r.get("scope_status") or "").upper()
 
             # 1. Check for role and decision-power statements -> roles register
+            # Do not hijack commitments, dependencies, milestones, assumptions, or out-of-scope records
+            protected_from_role_hijack = rec_cat in {
+                "COMMITMENT", "COMMERCIAL_TERM", "CUSTOMER_DEPENDENCY", "CLIENT_RESPONSIBILITY",
+                "MILESTONE", "OUT_OF_SCOPE", "ASSUMPTION", "PROJECT_WORK", "PHASE_DELIVERABLE",
+            }
             has_decision_power = any(k in comb for k in [
                 "powers to decide", "adequate powers", "decide on project",
-                "steering committee", "signoff on project", "sign-off on project", "fee negotiation"
+                "signoff on project", "sign-off on project",
             ])
             is_role_title = any(re.search(pat, name.lower()) for pat in ROLE_TITLE_PATTERNS)
-            if has_decision_power or is_role_title:
+            if rec_cat == "ROLES_REGISTER" or (not protected_from_role_hijack and (has_decision_power or is_role_title)):
                 r["record_category"] = "ROLES_REGISTER"
                 r["work_item_eligible"] = False
                 r["effort_dev_weeks"] = 0.0
@@ -94,23 +101,55 @@ class WorkPackageService:
                     existing_role_names.add(name.lower())
                 continue
 
-            # 2. Check for vague statements (no verb, no deliverable) -> pending review
-            tokens = set(re.findall(r"\b[A-Za-z]{3,}\b", comb))
-            has_verb = bool(tokens.intersection(WORK_ACTIVITY_VERBS)) or any(
-                v in comb for v in ["create", "setup", "build", "manage", "provide", "update", "verify", "support", "deliver"]
+            # 2. Check for genuinely vague uncategorized statements -> pending review (P3)
+            # Deterministic contract records, milestones, dependencies, commitments, and
+            # already-qualified actionable deliverables must NEVER be flagged UNCERTAIN as "vague".
+            deterministic_exempt_cats = {
+                "ROLES_REGISTER", "CONTEXT", "CONTEXTUAL_INFORMATION", "METADATA",
+                "CONTRACT_PERIOD_METADATA", "ENGAGEMENT_PERIOD", "MILESTONE",
+                "CONTRACTUAL_CONDITION", "ASSUMPTION", "GOVERNANCE", "GOVERNANCE_OBLIGATION",
+                "COMMITMENT", "COMMERCIAL_TERM", "CLIENT_RESPONSIBILITY",
+                "CUSTOMER_DEPENDENCY", "PHASE_DELIVERABLE", "OUT_OF_SCOPE",
+            }
+            is_already_uncertain = (scope_st == "UNCERTAIN" or rec_cat == "PENDING_REVIEW")
+            is_deterministic_or_valid_work = (
+                rec_cat in deterministic_exempt_cats
+                or scope_st == "OUT_OF_SCOPE"
+                or (r.get("work_item_eligible") is True and len(comb.split()) >= 4)
             )
-            has_noun = any(
-                n in comb for n in ["plan", "report", "screen", "portal", "view", "section", "model", "page", "data", "integration", "manual", "code", "feature", "document", "test"]
-            )
-            # If purely vague (e.g. 1-2 words without verb or deliverable noun, or ambiguous process phrase)
-            is_vague = (len(tokens) < 3 and not has_verb) or (not has_verb and not has_noun and r.get("record_category") not in ("ROLES_REGISTER", "CONTEXT", "CONTEXTUAL_INFORMATION"))
-            if is_vague and r.get("scope_type") != "OUT_OF_SCOPE":
-                r["scope_type"] = "UNCERTAIN"
-                r["record_category"] = "PENDING_REVIEW"
-                r["review_status"] = "PENDING_REVIEW"
-                r["review_reason"] = "Vague contract statement lacking actionable verb or deliverable noun."
-                pending_review.append(r)
-                continue
+            if not is_already_uncertain and not is_deterministic_or_valid_work:
+                tokens = set(re.findall(r"\b[A-Za-z]{3,}\b", comb))
+                has_verb = bool(tokens.intersection(WORK_ACTIVITY_VERBS)) or any(
+                    re.search(r"\b" + re.escape(v) + r"\b", comb)
+                    for v in [
+                        "create", "setup", "build", "manage", "provide", "update",
+                        "verify", "support", "deliver", "show", "display", "send",
+                        "track", "assign", "recommend", "reject", "delete", "download",
+                        "edit", "approve", "post", "apply", "redirect", "prevent",
+                        "digitize", "facilitate", "coordinate", "review", "resolve",
+                    ]
+                )
+                has_noun = any(
+                    n in comb
+                    for n in [
+                        "plan", "report", "screen", "portal", "view", "section", "model",
+                        "page", "data", "integration", "manual", "code", "feature",
+                        "document", "test", "milestone", "notification", "email", "form",
+                        "access", "deployment", "transfer", "hosting", "training",
+                        "sign-off", "signoff", "event", "requirement", "requisition",
+                        "poll", "survey", "feedback", "suggestion", "footer", "security",
+                        "message", "application", "license", "infrastructure", "cutover",
+                        "hypercare", "handover",
+                    ]
+                )
+                is_vague = (len(tokens) < 3 and not has_verb) or (not has_verb and not has_noun)
+                if is_vague:
+                    r["scope_type"] = "UNCERTAIN"
+                    r["record_category"] = "PENDING_REVIEW"
+                    r["review_status"] = "PENDING_REVIEW"
+                    r["review_reason"] = "Vague contract statement lacking actionable verb or deliverable noun."
+                    pending_review.append(r)
+                    continue
 
             # 3. Umbrella records: zero effort, zero date
             is_umbrella = (
@@ -119,8 +158,7 @@ class WorkPackageService:
                 or any(re.search(pat, comb) for pat in GENERIC_METHODOLOGY_VERB_PATTERNS)
                 or any(k in name.lower() for k in [
                     "solution components", "overview of services", "methodology overview",
-                    "construct functionalities and reports", "vconnect sharepoint portal services",
-                    "sharepoint portal services"
+                    "construct functionalities and reports", "portal services", "platform services"
                 ])
             )
             if is_umbrella:

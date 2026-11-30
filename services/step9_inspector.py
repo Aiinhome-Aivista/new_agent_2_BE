@@ -296,6 +296,7 @@ class Step9Inspector:
 
             # ── Separation Rule: Customer Responsibilities vs Vendor Out-of-Scope vs Context ──
             item_role = (item.get("role") or "").upper()
+            item_rec_cat = (item.get("record_category") or "").upper()
             is_exclusion = (
                 item_role == "EXCLUSION"
                 or scope_type == "OUT_OF_SCOPE"
@@ -303,7 +304,18 @@ class Step9Inspector:
             )
             is_context = (
                 item_role == "CONTEXT"
-                or any(k in name.lower() for k in ("covered legal entity", "onsite location", "offshore location", "engagement period", "contract validity"))
+                or item_rec_cat == "CONTEXTUAL_INFORMATION"
+                or any(k in name.lower() for k in ("covered legal entity", "contracting entity", "legal entity", "client entity", "onsite location", "offshore location", "engagement period", "contract validity", "organizational scope", "organisational scope"))
+            )
+            is_expense_or_commercial = (
+                item_role == "COMMERCIAL_TERM"
+                or item_rec_cat == "COMMERCIAL_TERM"
+                or any(k in comb for k in ("board and lodging", "out-of-pocket", "airfare", "rail fare", "local conveyance", "taxi", "rented car", "hotel", "reimburse", "pending invoices", "approving payments", "invoice payment"))
+            )
+            is_contractual_risk_or_assumption = (
+                item_role in ("ASSUMPTION", "UNCERTAIN", "CONTRACTUAL_CONDITION")
+                or item_rec_cat in ("ASSUMPTION", "CONTRACTUAL_CONDITION", "PENDING_REVIEW")
+                or any(k in comb for k in ("not be attributable", "delay due to", "shall not be held responsible", "will not be responsible", "slippage of schedule", "travel restriction", "remote work", "work from home", "limitations to the extent", "sole intellectual property", "access the application on the internet", "internet access commitment"))
             )
             is_vendor_feature = (
                 item_role == "VENDOR_WORK"
@@ -328,16 +340,17 @@ class Step9Inspector:
                 logger.log(f"  [VENDOR EXCLUSION] {cid}: '{name}' (Explicit contractual exclusion)")
                 continue
 
-            if is_context:
+            if is_context or is_expense_or_commercial or is_contractual_risk_or_assumption:
+                rec_tag = "COMMERCIAL_TERM" if is_expense_or_commercial else ("ASSUMPTION_RISK" if is_contractual_risk_or_assumption else "CONTEXT_METADATA")
                 contract_period_records.append({
                     "candidate_id": cid,
                     "name": name,
-                    "record_type": "CONTEXT_METADATA",
+                    "record_type": rec_tag,
                     "description": desc,
                     "source_locator": item.get("source_locator"),
                     "source_quotation": item.get("raw_text") or desc,
                 })
-                logger.log(f"  [CONTEXT METADATA] {cid}: '{name}' (Descriptive context / metadata; not a client duty)")
+                logger.log(f"  [{rec_tag}] {cid}: '{name}' (Non-dependency commercial/risk/context clause)")
                 continue
 
             if is_vendor_feature:
@@ -345,8 +358,9 @@ class Step9Inspector:
                 continue
 
             is_client_resp = (
-                item_role == "CLIENT_DUTY"
-                or any(k in rec_type for k in ("CLIENT", "CUSTOMER"))
+                item_role in ("CLIENT_DUTY", "CLIENT_RESPONSIBILITY")
+                or item_rec_cat in ("CUSTOMER_DEPENDENCY", "CLIENT_RESPONSIBILITY")
+                or any(k in rec_type for k in ("CLIENT", "CUSTOMER", "DEPENDENCY"))
                 or any(k in comb for k in ("client responsibility", "customer responsibility", "client will provide", "customer will provide", "client to furnish", "client must", "customer must"))
             )
 
@@ -355,13 +369,21 @@ class Step9Inspector:
                     "prerequisite", "dependency", "depends on", "prior to",
                     "before commencement", "before start", "required before",
                     "blocking", "shall provide before", "condition precedent",
-                    "access to", "provisioning of", "credentials", "environment access",
-                    "network access", "client prerequisite", "infrastructure",
-                    "cloud resources", "authorization", "authorizations", "sign-off",
-                    "signoff", "content", "contents", "data access", "test data",
+                    "authorizations and access", "resource authorizations",
+                    "credentials", "environment access", "network access",
+                    "client prerequisite", "dev, uat", "infrastructure preparation",
+                    "hosted in", "hosted on", "cloud hosting", "cloud environment", "hosting tenant",
+                    "brand guidelines", "portal content", "site content", "section contents",
+                    "data access", "test data", "business requirements will be provided",
+                    "dedicated team members will be", "procurement of hardware",
+                    "requirements sign-off", "uat sign-off", "execute uat",
                 )
-                is_dependency_rec_type = rec_type in ("CUSTOMER_DEPENDENCY", "CLIENT_DEPENDENCY", "CUSTOMER_PREREQUISITE", "CLIENT_PREREQUISITE", "DEPENDENCY")
-                has_dependency_evidence = is_dependency_rec_type or any(m in comb for m in DEPENDENCY_EVIDENCE_MARKERS)
+                is_routine_governance = any(
+                    k in comb
+                    for k in ("coordinating", "coordinate ", "keeping track", "liaison", "organize skilled manpower", "define and control", "meet agreement obligations", "one-point contact", "supervision", "functional inputs", "steering committee", "status report", "fortnightly")
+                )
+                is_dependency_rec_type = item_rec_cat == "CUSTOMER_DEPENDENCY" or rec_type in ("CUSTOMER_DEPENDENCY", "CLIENT_DEPENDENCY", "CUSTOMER_PREREQUISITE", "CLIENT_PREREQUISITE", "DEPENDENCY")
+                has_dependency_evidence = (not is_routine_governance) and (is_dependency_rec_type or any(m in comb for m in DEPENDENCY_EVIDENCE_MARKERS))
 
                 # Classify dependency type per spec
                 comb_l = comb.lower()

@@ -163,7 +163,7 @@ Actor's Proposed Draft Assessment:
 
 Audit Challenge Checklist:
 1. Scope Attribution: If Actor marked "is_out_of_scope: true", is this truly outside the contract scope, or is it an elaboration/implementation detail of an in-scope deliverable?
-2. Blocker & Root Cause Ownership: If this is an activity delay or blocker, who is responsible? (e.g., if client hasn't provided Azure Dev/UAT environment or approvals, it is a Client Blocker / Dependency, NOT vendor negligence).
+2. Blocker & Root Cause Ownership: If this is an activity delay or blocker, who is responsible? (e.g., if client hasn't provided cloud Dev/UAT environment, access credentials, or approvals, it is a Client Blocker / Dependency, NOT vendor negligence).
 3. Risk Score Calibration: Is the 0-100 score mathematically justified? Over-scoring or under-scoring must be contested.
 4. Category & Consistency: Is risk_level consistent with risk_score? Does risk_category accurately reflect the true failure mode?
 
@@ -836,9 +836,14 @@ Items to classify:
 
 Task:
 For EACH item, classify it as "IN_SCOPE", "OUT_OF_SCOPE", or "UNCERTAIN".
-- If the evidence clearly states the vendor provides it, choose IN_SCOPE.
-- If the evidence states it's excluded, or it's the client's responsibility, or it's an assumption, choose OUT_OF_SCOPE.
-- If there is not enough evidence to be sure, choose UNCERTAIN.
+- If the evidence clearly states the vendor provides or delivers it, choose IN_SCOPE.
+- Mutual-exclusion boundaries (do NOT conflate these with dependencies or uncertain):
+  * CUSTOMER_DEPENDENCY: ONLY a prerequisite the client must provide/complete BEFORE the vendor can execute a specific work item (cloud/environment access, credentials, brand guidelines, portal content, requirements sign-off, dedicated UAT team).
+  * COMMITMENT: Recurring reporting/meeting cadences or client SLA response commitments (weekly status, fortnightly updates, monthly steering committee, feedback within N working days, deemed acceptance).
+  * CLIENT_RESPONSIBILITY / COMMERCIAL_TERM: Out-of-pocket expense reimbursements (board and lodging, airfare, rail, taxi), invoice payments, or ongoing PM liaison/coordination.
+  * CONTRACTUAL_RISK / ASSUMPTION: Schedule delay carve-outs, non-attribution clauses, remote-work allowances, or product customization limitations.
+- If the evidence states it is excluded (or out of scope / treated as a change request), choose OUT_OF_SCOPE.
+- Reserve UNCERTAIN strictly for genuinely ambiguous clauses with multiple plausible contractual/legal interpretations — NEVER mark factual metadata (engagement period, office locations, covered legal entity) or clearly attributed items as UNCERTAIN merely because a verbatim phrase differs.
 
 Return a JSON array. One object per input item with keys: id, scope_type, confidence, evidence_text.
 """
@@ -857,9 +862,12 @@ Supporting Evidence from Contract:
 
 Task:
 Classify this candidate as "IN_SCOPE", "OUT_OF_SCOPE", or "UNCERTAIN".
-- If the evidence clearly states the vendor provides it, choose IN_SCOPE.
-- If the evidence states it's excluded, or it's the client's responsibility, or it's an assumption, choose OUT_OF_SCOPE.
-- If there is not enough evidence to be sure, choose UNCERTAIN.
+- If the evidence clearly states the vendor provides or delivers it (or it is a defined contractual governance/assumption/client-duty clause), choose IN_SCOPE.
+- Mutual-exclusion boundaries:
+  * CUSTOMER_DEPENDENCY is strictly a prerequisite the client must supply BEFORE vendor execution can proceed.
+  * Expense reimbursements (board/lodging, airfare, rail, taxi), delay liability carve-outs, and recurring commitments/SLAs (weekly status, fortnightly updates, feedback turnaround) are COMMERCIAL_TERM / CONTRACTUAL_RISK / COMMITMENT — NOT dependencies.
+- If the evidence states it's excluded or treated as a change request, choose OUT_OF_SCOPE.
+- Only choose UNCERTAIN when the clause is genuinely ambiguous with multiple plausible contractual/legal interpretations — NOT merely for unquoted factual metadata.
 
 Output your result strictly as JSON:
 {{
@@ -1024,13 +1032,13 @@ Rules:
      * Training compliance reporting vs Creating and assigning training must remain separate items.
      * In-application activity notifications vs Email notifications must remain separate items.
           * Knowledge transfer vs Post-go-live support and handover must remain separate items.
-      * Cloud hosting vs Internet access commitments must remain separate items.
-      * Seeing/viewing applicant details vs Recommending an applicant vs Rejecting an applicant must remain separate items.
-      * Viewing job requisition summary details vs Applying for a job must remain separate items.
+      * Cloud hosting environment vs Internet/network connectivity commitments must remain separate items.
+      * Viewing entity details vs Approving/recommending an entity vs Rejecting an entity must remain separate items.
+      * Viewing a summary record vs Creating/submitting a request must remain separate items.
       * UAT execution vs Training / communication activities must remain separate items.
-      * Employee-specific / internal learning vs External learning must remain separate items.
+      * Internal vs External portal/learning sections must remain separate items.
       * Unit testing vs Integration testing vs User Acceptance testing responsibilities must remain separate items (e.g. "Perform Unit testing, Integration testing and User Acceptance testing" contains THREE distinct testing activities; extract each testing activity as its OWN item, preserving the responsible role).
-2. WORKSTREAM & MODULE IDENTITY PRESERVATION: When extracting deliverables or milestones from structured tables or document sections organized under distinct workstream headers, module headers, or sub-table rows (e.g., table section rows dividing different workstreams or products), the candidate "name" or "description" MUST capture the workstream or component context (e.g. "Employee Collaboration - Implement & UAT Deployment" vs "Internal Job Posting - Implement & UAT Deployment"). Distinct workstream items MUST NOT receive identical ambiguous names that conceal their parent workstream.
+2. WORKSTREAM & MODULE IDENTITY PRESERVATION: When extracting deliverables or milestones from structured tables or document sections organized under distinct workstream headers, module headers, or sub-table rows (e.g., table section rows dividing different workstreams or products), the candidate "name" or "description" MUST capture the workstream or component context (e.g. "Module A - Implement & UAT Deployment" vs "Module B - Implement & UAT Deployment"). Distinct workstream items MUST NOT receive identical ambiguous names that conceal their parent workstream.
 3. NEVER group distinct testing or deployment phases (e.g. SIT, UAT, Production) into a single item. They MUST be separate items.
 4. NEVER summarize, roll-up, or group distinct bullet points into generic categories (e.g., do not group distinct out-of-scope exclusions into one item, and do not group distinct features like "audit logs" and "SSO" into one "Security" item).
 5. NEVER group multiple project phases or milestones from a timeline table into a single item. Each phase/milestone (e.g. 'Kickoff', 'Solution Design', 'Go-Live') MUST be extracted as its own distinct item.
@@ -1080,19 +1088,19 @@ Task:
      * Never merge milestones, deliverables, or obligations belonging to different workstreams, modules, or sub-components, even if they share identical milestone names (e.g. "Implement & UAT Deployment") or adjacent dates. Keep each workstream's milestone as a distinct item.
      * NEVER synthesize or combine distinct dates from different workstreams into a single composite milestone with notes like "(also noted as ...)"; preserve each workstream's milestone with its own distinct date.
    - ACTION CONTRASTS MUST BE PRESERVED:
-     * Viewing access control vs Downloading access control / lists (e.g. "Admin View - Applicant List" vs "Admin View - Download Applicants List" or "View Job Access Control" vs "Download Job Requisitions" are distinct capabilities; KEEP BOTH).
-     * Posting access control vs Viewing access control (e.g. "Job Requisition Access Control - Post" and "Job Requisition Access Control - View" are distinct permissions; KEEP BOTH).
-     * Editing a job requisition vs Deleting a job requisition (e.g. "Edit Job Requisition" vs "Delete Job Requisition" are distinct operations; KEEP BOTH).
-     * Tracking/Reporting compliance vs Creating/Assigning training (e.g. "Training Compliance Reports" vs "Create & Assign Training"; KEEP BOTH).
-     * Approving/rejecting a job requisition vs Recommending/rejecting an applicant (different operations; KEEP BOTH).
-     * Seeing/viewing applicant details vs Recommending an applicant vs Rejecting an applicant (distinct actions; KEEP ALL).
-     * Seeing/viewing job requisition summary details vs Applying for a job requisition (distinct actions; KEEP BOTH).
+     * Viewing access control vs Downloading/exporting lists or records (e.g. "Admin View - Record List" vs "Admin View - Download Records" are distinct capabilities; KEEP BOTH).
+     * Creating/posting access control vs Viewing access control (different permissions; KEEP BOTH).
+     * Editing a record vs Deleting a record (distinct operations; KEEP BOTH).
+     * Tracking/Reporting compliance vs Creating/Assigning items (e.g. "Compliance Reports" vs "Create & Assign"; KEEP BOTH).
+     * Approving/rejecting a parent request vs Recommending/rejecting a sub-record (different operations; KEEP BOTH).
+     * Seeing/viewing record details vs Recommending/approving vs Rejecting (distinct actions; KEEP ALL).
+     * Viewing summary details vs Submitting/applying for an item (distinct actions; KEEP BOTH).
      * Unit testing vs Integration testing vs User Acceptance testing responsibilities (e.g. "Unit testing", "Integration testing", and "User Acceptance testing" are distinct testable activities; NEVER merge them into a single generic testing item; KEEP ALL THREE).
      * UAT execution vs Training / communication activities (e.g. "Execute UAT" vs "Execute training/communication" are distinct obligations; KEEP BOTH).
      * UAT Execution vs UAT Sign-off (different workflow milestones; KEEP BOTH).
      * Production Deployment vs Production Cutover (different activities; KEEP BOTH).
      * Knowledge transfer vs Post-go-live support / handover (different contractual obligations; KEEP BOTH).
-     * Cloud hosting vs Internet access commitments (different technical commitments; KEEP BOTH).
+     * Cloud hosting vs Connectivity/internet access commitments (different technical commitments; KEEP BOTH).
    - ENTITY & EXPENSE CONTRASTS MUST BE PRESERVED:
      * Employee-specific / internal learning sections vs External learning sections (different target scopes/entities; KEEP BOTH).
      * News sections vs Footer sections (distinct page components; KEEP BOTH).

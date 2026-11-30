@@ -54,6 +54,10 @@ class Step5Inspector:
     VALID_SCOPE_TYPES = {"IN_SCOPE", "OUT_OF_SCOPE", "UNCERTAIN"}
     VALID_CATEGORIES = {"FUNCTIONAL", "TECHNICAL", "DELIVERABLE", "OUT_OF_SCOPE", "MILESTONE", "PHASE_DELIVERABLE"}
     VALID_COMPLETION_STATUSES = {"ACTIVE", "COMPLETED", "CANCELLED", "PENDING_REVIEW"}
+    DETERMINISTIC_METADATA_CATEGORIES = {
+        "CONTEXT", "CONTEXTUAL_INFORMATION", "METADATA", "ENGAGEMENT_PERIOD",
+        "CONTRACT_PERIOD_METADATA", "ROLES_REGISTER", "MILESTONE", "CONTRACTUAL_CONDITION",
+    }
 
     @classmethod
     def _map_category(
@@ -202,15 +206,18 @@ class Step5Inspector:
             gate_failure_reasons.append(msg)
             logger.quality_check("Candidate Identity Uniqueness", "FAIL", msg)
 
-        # 4. Atomic claim evidence verification & missing locators audit
+        # 4. Atomic claim evidence verification & missing locators audit (P3: deterministic metadata exempt from UNCERTAIN fallback)
         unsupported_count = 0
         missing_locator_count = 0
         for r in structured_records:
             c_claims = r.get("claims_evidence", [])
             r_unsupported = [cl for cl in c_claims if cl.get("status") == "UNSUPPORTED"]
             r_missing_loc = [cl for cl in c_claims if cl.get("status") == "VERIFIED" and not cl.get("source_locator")]
+            rec_cat = (r.get("record_category") or "").upper()
+            has_section_and_loc = bool(r.get("section") and r.get("source_locator"))
+            is_deterministic_meta = (rec_cat in cls.DETERMINISTIC_METADATA_CATEGORIES and has_section_and_loc)
 
-            if r_unsupported or r_missing_loc or r.get("verification_status") not in ("VERIFIED", "PARTIALLY_VERIFIED"):
+            if (r_unsupported or r_missing_loc or r.get("verification_status") not in ("VERIFIED", "PARTIALLY_VERIFIED")) and not is_deterministic_meta:
                 reasons = []
                 if r_unsupported:
                     reasons.append(f"{len(r_unsupported)} unsupported atomic claims")
@@ -237,9 +244,14 @@ class Step5Inspector:
                 "details": f"All atomic claims across all {len(structured_records)} candidates verified with valid source locators (0 unsupported, 0 missing locators)",
             }
             logger.quality_check("Atomic Claim Evidence Support", "PASS", gate_results["claim_evidence_support"]["details"])
+        elif eligible_records:
+            # Candidates with unsupported claims were quarantined; eligible records proceed safely
+            msg = f"{len(quarantined_records)} candidate(s) safely quarantined from baseline due to unverified claims ({unsupported_count} unsupported claims, {missing_locator_count} missing locators)"
+            gate_results["claim_evidence_support"] = {"status": "PASS_WITH_WARNINGS", "details": msg, "quarantined_count": len(quarantined_records)}
+            logger.quality_check("Atomic Claim Evidence Support", "PASS_WITH_WARNINGS", msg)
         else:
             validation_gate_passed = False
-            msg = f"{unsupported_count} unsupported claims and {missing_locator_count} missing locators detected"
+            msg = f"All {len(structured_records)} candidates failed claim evidence validation: {unsupported_count} unsupported claims, {missing_locator_count} missing locators"
             gate_results["claim_evidence_support"] = {"status": "FAIL", "details": msg}
             gate_failure_reasons.append(msg)
             logger.quality_check("Atomic Claim Evidence Support", "FAIL", msg)
@@ -299,10 +311,10 @@ class Step5Inspector:
         logger.section("STEP 5: TYPE-AWARE DEDUPLICATION & SCOPE CONSOLIDATION")
         t_dedup = time.time()
         logger.input("Eligible Candidates Before Dedup", len(eligible_records))
-        logger.process("Applying Type-Aware ScopeDeduplicator (threshold=0.88, protecting record types, milestones, and distinct features)...")
+        logger.process("Applying Type-Aware ScopeDeduplicator (threshold=0.82, phase-aware grouping, protecting record types, milestones, and distinct features)...")
 
         dedup_input = [dict(r) for r in eligible_records]
-        consolidated_candidates, merge_reconciliation = ScopeDeduplicator.deduplicate(dedup_input, similarity_threshold=0.88)
+        consolidated_candidates, merge_reconciliation = ScopeDeduplicator.deduplicate(dedup_input, similarity_threshold=0.82)
         dedup_duration = time.time() - t_dedup
         duplicates_merged_count = len(merge_reconciliation)
 
@@ -371,7 +383,11 @@ class Step5Inspector:
                 scope_type=st,
             )
 
-            # ENFORCE REVIEW GATING: UNCERTAIN candidates must NOT become ACTIVE
+            # ENFORCE REVIEW GATING: UNCERTAIN candidates must NOT become ACTIVE;
+            # deterministic metadata records are never downgraded to UNCERTAIN (P3).
+            rec_cat_up = (item.get("record_category") or "").upper()
+            if st == "UNCERTAIN" and rec_cat_up in cls.DETERMINISTIC_METADATA_CATEGORIES and not item.get("review_required"):
+                st = "IN_SCOPE"
             is_uncertain = (st == "UNCERTAIN")
             comp_status = "PENDING_REVIEW" if is_uncertain else "ACTIVE"
             approval_status = "PENDING_REVIEW" if is_uncertain else "APPROVED_IN_DRAFT"

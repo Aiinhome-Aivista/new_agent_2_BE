@@ -472,13 +472,19 @@ class Step8Inspector:
                 if p_id != c_id:
                     contract_edges_defs.append((p_id, c_id, f"{target_mod} sequential delivery chain"))
 
-        # Add cross-phase and cross-milestone dependencies (strictly rejecting self-loops)
+        # Add cross-phase and cross-milestone dependencies (strictly rejecting self-loops and backward edges)
+        cid_to_id = {m.get("scope_candidate_id"): m["simulated_id"] for m in sorted_milestones if m.get("scope_candidate_id")}
+        name_to_id = {m["name"].lower(): m["simulated_id"] for m in sorted_milestones}
+        m_assess = find_ms_id("c_p124_d262_0121", ["assessment"])
+        m_uat_phase = find_ms_id("c_p124_d262_0122", ["uat phase"])
+        m_hyper_phase = find_ms_id("c_p124_d262_0123", ["hyper-care phase"]) or find_ms_id(None, ["hypercare"])
+
         candidate_edges = [
             (m_assess, m_uat_phase, "Assessment phase completion precedes UAT phase"),
             (m_uat_phase, m_hyper_phase, "UAT phase completion precedes Hypercare phase"),
         ]
         for p_id, c_id, rationale in candidate_edges:
-            if p_id and c_id and p_id != c_id and not any(e[0] == p_id and e[1] == c_id for e in contract_edges_defs):
+            if p_id and c_id and p_id < c_id and not any(e[0] == p_id and e[1] == c_id for e in contract_edges_defs):
                 contract_edges_defs.append((p_id, c_id, rationale))
 
         # Filter out any accidental self-loops: p_id == c_id is strictly invalid

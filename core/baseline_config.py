@@ -79,15 +79,15 @@ DEPENDENCY_TAXONOMY: Dict[str, List[str]] = {
         "learning section", "news", "articles", "faq content"
     ],
     "LICENSING": [
-        "license", "subscription", "m365", "o365", "office 365", "azure subscription",
-        "software license", "seat"
+        "license", "licensing", "subscription", "cloud subscription", "saas subscription",
+        "office 365", "m365", "o365", "seat", "software license", "entitlement"
     ],
 }
 
 # Mapping of dependency type to work item keyword filters for gated items
 GATING_RULES: Dict[str, List[str]] = {
     "ENVIRONMENT_ACCESS": [
-        "implement", "develop", "build", "configure", "setup", "deploy", "infra", "portal"
+        "implement", "develop", "build", "configure", "setup", "deploy", "infra", "portal", "platform"
     ],
     "DATA_ACCESS": [
         "data", "database", "api", "integration", "migration", "feed", "search", "backend"
@@ -102,7 +102,7 @@ GATING_RULES: Dict[str, List[str]] = {
         "requirement", "discovery", "interview", "review", "training", "understanding"
     ],
     "LICENSING": [
-        "portal", "azure", "cloud", "sharepoint", "hosted", "deploy"
+        "portal", "platform", "cloud", "environment", "hosted", "saas", "deploy"
     ],
     "SIGN_OFF": [
         "go-live", "deploy", "production", "cutover", "release"
@@ -373,19 +373,18 @@ RECALIBRATED_EFFORT_WEIGHTS: Dict[str, float] = EFFORT_WEIGHTS
 # TRIVIAL: atomic UI elements, static messages, simple read-only views, footers, redirects, single-action buttons
 COMPLEXITY_TRIVIAL_SIGNALS: Set[str] = {
     "footer", "redirect", "success message", "confirmation message",
-    "prevent duplicate", "see applicant details", "view applicant list",
-    "view applicants list", "recommend applicant", "reject applicant",
+    "prevent duplicate", "detail view", "list view", "see details", "view list",
     "single-action", "button click", "modal", "popup", "message display",
-    "static text", "apply button redirect", "application success",
-    "resource links & video", "resource links and video", "links and video",
-    "onboarding message", "announcements & events", "announcements"
+    "static text", "redirect action", "success text", "approve action",
+    "recommend", "reject", "resource links", "links and video",
+    "onboarding message", "announcements", "badge", "banner text"
 }
 
 # SIMPLE: display-only, read-only, informational, view, badge, link, notice
 COMPLEXITY_SIMPLE_SIGNALS: Set[str] = {
     "display", "view", "show", "read", "list", "link", "badge", "render",
     "notice", "informational", "banner", "text", "landing page", "section implementation",
-    "tabular view", "internal learning section", "external learning section"
+    "tabular view", "learning section", "static page", "read-only"
 }
 
 # MEDIUM: standard forms, emails, CRUD and reports
@@ -399,8 +398,8 @@ COMPLEXITY_MEDIUM_SIGNALS: Set[str] = {
 COMPLEXITY_COMPLEX_SIGNALS: Set[str] = {
     "role", "hierarchy", "permission", "access control", "rbac", "approval",
     "workflow", "approve or reject", "digitization", "digitise", "digitize",
-    "mfr form", "integration", "sync", "api integration", "on behalf of",
-    "multilevel", "escalation workflow", "multi-tenant"
+    "multi-step form", "approval form", "integration", "sync", "api integration",
+    "on behalf of", "multilevel", "escalation workflow", "multi-tenant"
 }
 
 # ── 13b. Pattern Lists for Filtering and Role Disambiguation (FIX 1 & FIX 2) ──
@@ -473,18 +472,61 @@ INVOICE_BILLING_PATTERNS: List[str] = [
     r"\bfollow-up\s+on\s+pending\s+invoices?\b",
 ]
 
-# Client technical dependency patterns (customer dependencies, work_item_eligible = False, effort = 0.0)
+# Client technical dependency patterns (customer prerequisites, work_item_eligible = False, effort = 0.0)
 CLIENT_DEPENDENCY_PATTERNS: List[str] = [
     r"\bauthorizations?\s+and\s+access\b",
-    r"\baccess\s+(?:to|on)\s+(?:the\s+)?resources\b",
+    r"\baccess\s+(?:to|on|of)\s+(?:the\s+)?(?:resources|required\s+source\s+systems?)\b",
     r"\bproviding\s+(?:the\s+)?(?:dev|uat|prod|infrastructure)\b",
+    r"\bprovide\s+infrastructure\s+with\s+prerequisites\b",
+    r"\binfrastructure\s+preparation\s+and\s+deployment\s+will\s+be\s+done\s+by\b",
+    r"\bhosted\s+(?:in|on)\s+[^\.,;]{0,40}\b(?:cloud|environment|tenant|infrastructure|server|platform)\b",
+    r"\b(?:cloud|hosting)\s+(?:environment|infrastructure|platform)\b",
     r"\bshare\s+(?:the\s+)?(?:required\s+)?contents?\b",
+    r"\bprovide\s+(?:the\s+)?contents?\s+for\s+(?:the\s+)?(?:individual\s+)?sections?\b",
     r"\bprovide\s+(?:the\s+)?brand\s+guidelines?\b",
     r"\bprovide\s+access\s+and\s+data\b",
-    r"\bprovide\s+site\s+contents?\b",
+    r"\bprovide\s+(?:site|portal|application|platform)\s+contents?\b",
+    r"\bbusiness\s+requirements?\s+will\s+be\s+provided\s+by\b",
+    r"\bdedicated\s+team\s+members?\s+will\s+be\s+(?:required|needed)\s+from\b",
+    r"\bprocurement\s+of\s+hardware,?\s+software\s+licenses?\b",
     r"\bexecute\s+(?:the\s+)?uat\b",
     r"\brequirements?\s+sign[- ]?off\b",
+    r"\buat\s+sign[- ]?off\b",
     r"\btimely\s+feedback\s+on\s+(?:the\s+)?deliverables?\b",
+]
+
+# Expense reimbursement / commercial term patterns (NOT technical dependencies)
+EXPENSE_REIMBURSEMENT_PATTERNS: List[str] = [
+    r"\bboard\s+and\s+lodging\b",
+    r"\bout[-\s]of[-\s]pocket\s+expenses?\b",
+    r"\breimburs(?:e|ement)\b",
+    r"\beconomy\s+class\s+airfare\b|\bairfare\b",
+    r"\brail\s*fare\b|\bby\s+road\s+expenses?\b",
+    r"\blocal\s+conveyance\b|\btaxi\s+or\s+rented\s+car\b",
+    r"\bhotel\s+expenses?\b|\bper\s+diem\b",
+    r"\btravel\s+and\s+(?:living|accommodation)\s+expenses?\b",
+]
+
+# Contractual risk, liability relief, and usage assumption patterns (NOT prerequisites)
+CONTRACTUAL_RISK_PATTERNS: List[str] = [
+    r"\bnot\s+(?:be\s+)?attributable\b",
+    r"\bdelay\s+due\s+to\s+(?:such\s+period\s+of\s+)?(?:review|client|customer|approval)\b",
+    r"\bshall\s+not\s+be\s+held\s+responsible\b|\bwill\s+not\s+be\s+responsible\b",
+    r"\bslippage\s+of\s+schedule\b|\bschedule\s+slippage\b",
+    r"\bno\s+consequent(?:ial)?\s+damages\b|\bnot\s+be\s+considered\s+a\s+breach\b",
+    r"\ballow\s+(?:the\s+|such\s+)?person(?:nel|al)\s+to\s+work\s+from\s+(?:the\s+)?home\b|\bremote\s+work\s+allowance\b|\bwork(?:ing)?\s+(?:from\s+home|remotely)\b",
+    r"\baccess\s+(?:the\s+)?(?:application|system|portal|platform)\s+(?:on|over|via)\s+(?:the\s+)?internet\b|\binternet\s+access\s+commitments?\b|\bbrowser\s+compatibility\b",
+    r"\blimitations?\s+to\s+the\s+extent\s+of\s+possible\s+customization\b",
+    r"\bsole\s+intellectual\s+property\b|\bintellectual\s+property\s+rights?\b",
+]
+
+# Recurring governance / feedback SLA commitments (COMMITMENT, NOT dependency)
+COMMITMENT_CADENCE_PATTERNS: List[str] = [
+    r"\b(?:daily|weekly|bi[- ]?weekly|fortnightly|monthly|quarterly)\s+(?:status\s+)?(?:reports?|updates?|meetings?|reviews?|syncs?)\b",
+    r"\b(?:on\s+a\s+)?(?:fortnightly|bi[- ]?weekly|weekly|monthly|quarterly)\s+basis\b",
+    r"\b(?:review|feedback|approval|response|turnaround)\s+(?:from\s+(?:the\s+)?(?:client|customer)\s+)?within\s+\d+\s*(?:working|business|calendar)?\s*(?:days?|hours?|weeks?)\b",
+    r"\bdeemed\s+to\s+have\s+been\s+accepted\b|\bdeemed\s+acceptance\b",
+    r"\bcompulsorily\s+meet\s+at\s+least\s+once\b",
 ]
 
 # Steering committee / governance oversight patterns
@@ -497,8 +539,7 @@ GOVERNANCE_PATTERNS: List[str] = [
 # Generic methodology verbs that summarize granular features (umbrella = True)
 GENERIC_METHODOLOGY_VERB_PATTERNS: List[str] = [
     r"\bconstruct\s+functionalities\s+and\s+reports\b",
-    r"\bvconnect\s+sharepoint\s+portal\s+services\b",
-    r"\bsharepoint\s+portal\s+services\b",
+    r"\b(?:[\w-]+\s+){0,2}(?:portal|platform|application)\s+services\b",
     r"\bdevelop\s+screens\b",
     r"\bimplement\s+data\s+model\b",
     r"\bprep\s+for\s+qa\s+migration\b",
@@ -507,7 +548,7 @@ GENERIC_METHODOLOGY_VERB_PATTERNS: List[str] = [
     r"\bexecute\s+uat\b",
     r"\bexecute\s+training/\s*communication\b",
     r"\bconduct\s+user\s+training\s+sessions\b",
-    r"\bassist\s+client\s+to\s+conduct\s+user\s+acceptance\s+testing\b",
+    r"\bassist\s+(?:the\s+)?(?:client|customer)\s+to\s+conduct\s+user\s+acceptance\s+testing\b",
     r"\bcutover\s+activities\b",
     r"\bgo\s*[-–—]\s*live\s+of\s+the\s+application\b",
     r"\btechnical\s+support\s+to\s+be\s+provided\s+during\s+production\b",
@@ -526,7 +567,8 @@ PHASE_CLASSIFICATION_KEYWORDS: Dict[str, List[str]] = {
     "BUILD": [
         "construct", "develop", "implement", "build", "configuration", "coding",
         "digitization", "portal", "view", "section", "landing page", "feature",
-        "vconnect", "notification", "access control", "crud", "report section"
+        "module", "dashboard", "workflow", "form", "notification", "access control",
+        "crud", "report"
     ],
     "UAT": [
         "uat", "testing", "test", "user acceptance", "validation", "qa",
@@ -781,9 +823,11 @@ def compute_baseline_summary_counts(data: Dict[str, Any]) -> Dict[str, int]:
         "client_dependencies": len(cust_deps),
         "client_responsibilities_count": len(client_resps),
         "governance_obligations_count": len(gov_obligations),
+        "milestone_count": len(milestones),
         "milestones_count": len(milestones),
         "milestones": len(milestones),
         "payment_milestones_count": len(pm_milestones),
+        "commitment_count": len(commitments),
         "commitments_count": len(commitments),
         "commitments": len(commitments),
         "contractual_risks_count": len(risks),

@@ -1194,6 +1194,28 @@ def resolve_hitl_timeline_contradiction(
     )
     baseline = cur.fetchone()
     if not baseline:
+        # Check if a validated final baseline artifact exists; if so, persist draft baseline first
+        from services.final_baseline_service import FinalBaselineService
+        art_res = FinalBaselineService.load_validated_final_baseline(project_id=project_id)
+        if art_res.get("status") in ("READY", "SUCCESS", "PROVISIONAL", "BLOCKED") and art_res.get("artifact"):
+            doc_id = art_res.get("artifact", {}).get("document_id")
+            if not doc_id:
+                cur.execute(
+                    "SELECT id FROM documents WHERE project_id = %s AND document_type IN ('EL', 'IFA') ORDER BY id DESC LIMIT 1",
+                    (project_id,)
+                )
+                d_row = cur.fetchone()
+                doc_id = d_row["id"] if d_row else None
+            if doc_id:
+                persist_res = FinalBaselineService.persist_draft_baseline_to_db(db, project_id, doc_id)
+                if persist_res.get("baseline_id"):
+                    cur.execute(
+                        "SELECT id, hitl_conflict, status FROM scope_baselines WHERE id = %s",
+                        (persist_res["baseline_id"],)
+                    )
+                    baseline = cur.fetchone()
+
+    if not baseline:
         cur.close()
         raise HTTPException(status_code=404, detail="No baseline found for this project.")
     if baseline["status"] != "DRAFT":

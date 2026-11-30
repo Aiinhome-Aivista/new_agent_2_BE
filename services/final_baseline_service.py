@@ -19,6 +19,7 @@ Enforces:
 """
 
 import os
+import re
 import json
 import time
 import hashlib
@@ -77,17 +78,28 @@ class FinalBaselineService:
             if step_num == 3:
                 patterns.append("baseline_inspection")
             if os.path.exists(logs_dir):
-                for fname in sorted(os.listdir(logs_dir), reverse=True):
-                    if fname.endswith(".json") and any(p in fname for p in patterns):
+                all_fnames = [os.path.join(logs_dir, fn) for fn in os.listdir(logs_dir) if fn.endswith(".json")]
+                # Sort newest by modification time first
+                all_fnames.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                for fpath in all_fnames:
+                    fname = os.path.basename(fpath)
+                    if any(p in fname for p in patterns):
                         if f"_p{project_id}_" in fname or f"p{project_id}_d{document_id}" in fname:
-                            if run_id and run_id in fname:
-                                matching_files.insert(0, os.path.join(logs_dir, fname))
-                            else:
-                                matching_files.append(os.path.join(logs_dir, fname))
+                            matching_files.append(fpath)
                         else:
-                            fallback_files.append(os.path.join(logs_dir, fname))
+                            fallback_files.append(fpath)
 
             candidate_files = matching_files if matching_files else fallback_files
+            # First pass: try to find a candidate that passed / is valid
+            for target_file in candidate_files:
+                try:
+                    with open(target_file, "r", encoding="utf-8") as jf:
+                        loaded = json.load(jf)
+                        if loaded and loaded.get("status") not in ("BLOCKED", "FAILED"):
+                            return loaded
+                except Exception:
+                    pass
+            # Second pass: fallback to any loaded json
             for target_file in candidate_files:
                 try:
                     with open(target_file, "r", encoding="utf-8") as jf:
@@ -553,8 +565,14 @@ class FinalBaselineService:
                 st = "UNCERTAIN"
             elif raw_st == "OUT_OF_SCOPE" or role == "EXCLUSION" or rec_cat == "OUT_OF_SCOPE":
                 st = "OUT_OF_SCOPE"
-            elif raw_st == "CLIENT_DEPENDENCY" or role == "CLIENT_DUTY" or rec_cat in ("CLIENT_RESPONSIBILITY", "CLIENT_DEPENDENCY"):
+            elif rec_cat in ("COMMERCIAL_TERM", "CONTRACTUAL_CONDITION", "ASSUMPTION", "COMMITMENT", "GOVERNANCE", "GOVERNANCE_OBLIGATION"):
+                st = rec_cat
+            elif rec_cat == "CUSTOMER_DEPENDENCY" or raw_st == "CLIENT_DEPENDENCY" or (
+                r.get("record_type") == "Dependency" and rec_cat != "CLIENT_RESPONSIBILITY"
+            ):
                 st = "CLIENT_DEPENDENCY"
+            elif rec_cat == "CLIENT_RESPONSIBILITY" or role in ("CLIENT_DUTY", "CLIENT_RESPONSIBILITY") or r.get("record_type") == "Client Responsibility":
+                st = "CLIENT_RESPONSIBILITY"
             elif any(item.get("candidate_id") == cid for item in scope_items):
                 st = "IN_SCOPE"
             else:
@@ -600,6 +618,11 @@ class FinalBaselineService:
         # ── 5. Milestones, Payment Milestones & Project Phases ──
         milestones = s8.get("milestones_preview", []) or []
         payment_milestones = s8.get("payment_milestones", []) or []
+        if not milestones:
+            milestones = [
+                r for r in all_records
+                if r.get("record_category") == "MILESTONE" or r.get("category") == "MILESTONE" or r.get("record_type") == "Milestone"
+            ]
 
         # Validate milestone dates generically for any document
         milestone_validation = DateProvenanceValidator.validate_milestone_dates(
@@ -618,7 +641,11 @@ class FinalBaselineService:
         from services.work_package_service import WorkPackageService
         all_records, pr_additions, roles_additions = WorkPackageService.apply_hygiene(all_records, roles_register)
         roles_register.extend(roles_additions)
-        pending_review_items.extend(pr_additions)
+        for pr_item in pr_additions:
+            pr_cid = pr_item.get("candidate_id")
+            if pr_cid and pr_cid not in seen_pending:
+                seen_pending.add(pr_cid)
+                pending_review_items.append(pr_item)
 
         # Build two-layer work packages and group scope_items
         work_packages, scope_items = WorkPackageService.build_work_packages(scope_items, project_phases)
@@ -636,17 +663,29 @@ class FinalBaselineService:
         schedule_warnings.extend(window_warnings)
 
         # ── 6. Commitments & Dependencies ──
-        commitments = s9.get("consolidated_commitments", []) or []
+        commitments = s9.get("consolidated_commitments", []) or s9.get("recurring_commitments", []) or []
+        if not commitments:
+            commitments = [
+                r for r in all_records
+                if r.get("record_category") in ("COMMITMENT", "COMMERCIAL_TERM") and r not in roles_register
+            ]
         customer_dependencies = s9.get("customer_dependencies", []) or []
         client_responsibilities = s9.get("client_responsibilities", []) or []
 
         if not customer_dependencies and risk_snap.get("customer_dependencies_register"):
             customer_dependencies = list(risk_snap["customer_dependencies_register"])
 
-        # Also collect candidate prerequisites from all_records / s8
+        # Also collect ONLY genuine prerequisite dependencies from all_records / s8
         cand_deps_from_records = [
             dict(r) for r in all_records
-            if r.get("record_category") == "CUSTOMER_DEPENDENCY" or (r.get("scope_type") == "CLIENT_DEPENDENCY" and r.get("role") == "CLIENT_DUTY")
+            if r.get("record_category") == "CUSTOMER_DEPENDENCY"
+            or (
+                r.get("scope_type") == "CLIENT_DEPENDENCY"
+                and r.get("record_category") not in (
+                    "CLIENT_RESPONSIBILITY", "COMMERCIAL_TERM", "COMMITMENT",
+                    "CONTRACTUAL_CONDITION", "GOVERNANCE", "GOVERNANCE_OBLIGATION", "ASSUMPTION",
+                )
+            )
         ]
         s8_deps = s8.get("dependencies_preview") or []
 
@@ -658,26 +697,48 @@ class FinalBaselineService:
             s4_rec = s4_map.get(cand_id, {})
             r_role = (s4_rec.get("role") or "").upper()
             r_cat = (s4_rec.get("record_category") or "").upper()
-            if r_role in ("CONTEXT", "EXCLUSION", "VENDOR_WORK") or r_cat == "ROLES_REGISTER":
+            if r_role in ("CONTEXT", "EXCLUSION", "VENDOR_WORK", "COMMERCIAL_TERM", "COMMITMENT", "ASSUMPTION") or r_cat in (
+                "ROLES_REGISTER", "CONTEXTUAL_INFORMATION", "COMMERCIAL_TERM", "COMMITMENT", "CONTRACTUAL_CONDITION", "GOVERNANCE", "GOVERNANCE_OBLIGATION", "ASSUMPTION"
+            ):
                 return True
             import re
             if any(re.search(pat, name_str, re.IGNORECASE) for pat in ROLE_TITLE_PATTERNS):
                 return True
             comb_t = f"{name_str} {desc_str}".lower()
-            if any(k in comb_t for k in ("covered legal entity", "onsite location", "engagement period", "contract validity")):
+            if any(k in comb_t for k in ("covered legal entity", "contracting entity", "legal entity", "client entity", "onsite location", "offshore location", "engagement period", "contract validity", "organizational scope", "organisational scope")):
                 return True
             if any(k in comb_t for k in ("user view", "application success text")):
                 return True
-            if any(k in comb_t for k in ("out of scope", "not included", "will be treated as a change request", "google will not be responsible", "not responsible for")):
+            if any(k in comb_t for k in ("out of scope", "not included", "will be treated as a change request", "not responsible for")) or re.search(r"\b(?:will|shall|is)\s+not\s+(?:be\s+)?responsible\s+for\b", comb_t):
                 return True
             return False
 
-        # Commercial expense keywords and review SLAs should be commitments/governance, not customer prerequisites
+        # Commercial expense keywords, contractual risk assumptions, commitments, and routine PM coordination
+        # are NOT gating technical/input customer prerequisites.
         COMMERCIAL_EXPENSE_KEYWORDS = [
-            "allowance", "per diem", "hotel", "travel expense", "out-of-pocket", "airfare", "reimbursement", "invoice payment", "billing", "fee"
+            "allowance", "per diem", "hotel", "travel expense", "out-of-pocket",
+            "airfare", "reimbursement", "reimburse", "board and lodging", "lodging",
+            "local conveyance", "rail fare", "taxi", "rented car",
+            "invoice payment", "pending invoices", "billing", "fee",
         ]
         REVIEW_SLA_KEYWORDS = [
-            "review within", "feedback within", "sla", "turnaround time"
+            "review within", "feedback within", "sla", "turnaround time",
+            "weekly status", "bi-weekly", "fortnightly", "deemed to have been accepted", "deemed accepted",
+            "compulsorily meet", "status reports", "stakeholder updates",
+        ]
+        CONTRACTUAL_RISK_KEYWORDS = [
+            "not be attributable", "delay due to", "shall not be held responsible", "will not be responsible",
+            "slippage of schedule", "travel restriction", "work from home",
+            "remote work", "remote location", "limitations to the extent",
+            "sole intellectual property", "access the application on the internet",
+            "internet access commitments",
+        ]
+        ROUTINE_CLIENT_RESP_KEYWORDS = [
+            "liaison with external", "coordinate functional meetings",
+            "organize skilled manpower", "define and control project scope",
+            "meet agreement obligations", "single point of contact", "one-point contact",
+            "coordinate deliverable sign-off", "milestone sign-off tracking",
+            "provide functional inputs",
         ]
 
         def _classify_dep_type(name_str, desc_str):
@@ -686,19 +747,20 @@ class FinalBaselineService:
                 return "ENVIRONMENT_ACCESS"
             if any(k in comb for k in ("database", "data source", "schema", "test data", "source system", "api key", "data access")):
                 return "DATA_ACCESS"
-            if any(k in comb for k in ("wireframe", "mockup", "design", "branding", "specification", "ui/ux")):
+            if any(k in comb for k in ("wireframe", "mockup", "design", "branding", "brand guidelines", "specification", "ui/ux")):
                 return "DESIGN_INPUT"
             if any(k in comb for k in ("sign-off", "signoff", "approval", "acceptance", "review and approve", "uat approval")):
                 return "SIGN_OFF"
-            if any(k in comb for k in ("sme", "stakeholder", "personnel", "spoc", "staff", "resource availability", "interview")):
+            if any(k in comb for k in ("sme", "stakeholder", "personnel", "spoc", "staff", "resource availability", "interview", "uat team", "uat support team", "dedicated team")):
                 return "STAFFING"
-            if any(k in comb for k in ("content", "document", "copy", "guideline", "template", "business requirement")):
+            if any(k in comb for k in ("content", "contents", "document", "copy", "guideline", "template", "business requirement")):
                 return "CONTENT"
             return "ENVIRONMENT_ACCESS"
 
-        # Separate true technical dependencies from commercial allowances / feedback SLAs
+        # Separate true technical/input prerequisites from expenses, risks, SLAs, and routine responsibilities
+        from services.scope_deduplicator import ScopeDeduplicator
         clean_deps = []
-        seen_dep_keys = set()
+        clean_deps_by_key = {}
         roles_names = {r.get("name") for r in roles_register if r.get("name")}
 
         for d_cand in combined_raw_deps:
@@ -723,7 +785,14 @@ class FinalBaselineService:
                     roles_names.add(d_nm)
                 continue
 
-            # Route commercial expense allowances to client responsibilities / commitments
+            # Route contractual risk carve-outs / non-prerequisite assumptions out of dependencies
+            if any(k in comb_text for k in CONTRACTUAL_RISK_KEYWORDS):
+                d_cand["record_category"] = "ASSUMPTION"
+                if not any(a.get("name") == d_nm for a in assumptions_records):
+                    assumptions_records.append(d_cand)
+                continue
+
+            # Route commercial expense allowances / invoice clauses to client responsibilities / commercial terms
             if any(k in comb_text for k in COMMERCIAL_EXPENSE_KEYWORDS):
                 d_cand["record_category"] = "COMMERCIAL_TERM"
                 d_cand["owner"] = "CLIENT"
@@ -731,7 +800,7 @@ class FinalBaselineService:
                     client_responsibilities.append(d_cand)
                 continue
 
-            # Route review SLAs to commitments
+            # Route review SLAs and recurring cadence items to commitments
             if any(k in comb_text for k in REVIEW_SLA_KEYWORDS):
                 d_cand["record_category"] = "COMMITMENT"
                 d_cand["owner"] = "CLIENT"
@@ -739,21 +808,72 @@ class FinalBaselineService:
                     commitments.append(d_cand)
                 continue
 
-            dtype = _classify_dep_type(d_nm, d_desc)
-            norm_name = re.sub(r"[^a-z0-9]", "", d_nm.lower())[:30]
-            dep_key = (dtype, norm_name)
-            if dep_key in seen_dep_keys:
+            # Route routine PM coordination/liaison to client_responsibilities (not gating prerequisites)
+            if any(k in comb_text for k in ROUTINE_CLIENT_RESP_KEYWORDS):
+                d_cand["record_category"] = "CLIENT_RESPONSIBILITY"
+                d_cand["owner"] = "CLIENT"
+                if not any(cr.get("name") == d_nm for cr in client_responsibilities):
+                    client_responsibilities.append(d_cand)
                 continue
-            seen_dep_keys.add(dep_key)
+
+            dtype = _classify_dep_type(d_nm, d_desc)
+            core_stem = ScopeDeduplicator.match_core_dependency_stem(d_nm, d_desc)
+            cand_clouds = ScopeDeduplicator.extract_cloud_providers(comb_text)
+            if core_stem:
+                matched_key = None
+                for k, surv in clean_deps_by_key.items():
+                    if k[0] == "CORE_DEP" and k[1] == core_stem:
+                        surv_clouds = ScopeDeduplicator.extract_cloud_providers(f"{surv.get('name', '')} {surv.get('description', '')}")
+                        if not (cand_clouds and surv_clouds and cand_clouds != surv_clouds):
+                            matched_key = k
+                            break
+                dep_key = matched_key or ("CORE_DEP", core_stem, tuple(sorted(cand_clouds)))
+            else:
+                norm_name = re.sub(r"[^a-z0-9]", "", d_nm.lower())[:30]
+                dep_key = (dtype, norm_name)
+
+            if dep_key in clean_deps_by_key:
+                survivor = clean_deps_by_key[dep_key]
+                surv_nm = survivor.get("name", "")
+                cand_core_len = len(ScopeDeduplicator.PHASE_PREFIX_RE.sub("", d_nm).strip())
+                surv_core_len = len(ScopeDeduplicator.PHASE_PREFIX_RE.sub("", surv_nm).strip())
+                cand_has_prefix = bool(ScopeDeduplicator.PHASE_PREFIX_RE.match(d_nm))
+                surv_has_prefix = bool(ScopeDeduplicator.PHASE_PREFIX_RE.match(surv_nm))
+                if (surv_has_prefix and not cand_has_prefix) or (cand_has_prefix == surv_has_prefix and cand_core_len > surv_core_len):
+                    survivor["name"] = d_nm
+                    survivor["dependency_type"] = dtype
+                if d_desc and d_desc not in (survivor.get("description") or ""):
+                    survivor["description"] = f"{survivor.get('description', '')} | {d_desc}".strip(" |")
+                survivor.setdefault("merged_sources", []).append({
+                    "candidate_id": d_cand.get("candidate_id"),
+                    "name": d_nm,
+                    "source_locator": d_cand.get("source_locator"),
+                })
+                continue
 
             d_rec = dict(d_cand)
             d_rec["dependency_type"] = dtype
             d_rec["owner"] = "CLIENT"
             d_rec["role"] = "EXTERNAL_PREREQUISITE"
             d_rec["record_category"] = "CUSTOMER_DEPENDENCY"
+            clean_deps_by_key[dep_key] = d_rec
             clean_deps.append(d_rec)
 
         customer_dependencies = clean_deps
+
+        # Ensure genuine CLIENT_RESPONSIBILITY records from all_records also populate client_responsibilities
+        existing_cr_ids = {cr.get("candidate_id") for cr in client_responsibilities if cr.get("candidate_id")}
+        existing_cr_names = {cr.get("name", "").strip().lower() for cr in client_responsibilities if cr.get("name")}
+        for r in all_records:
+            if r.get("record_category") == "CLIENT_RESPONSIBILITY" and not _is_misfiled_client_duty(r.get("candidate_id"), r.get("name", ""), r.get("description", "")):
+                rcid = r.get("candidate_id")
+                rnm = (r.get("name") or "").strip().lower()
+                if (not rcid or rcid not in existing_cr_ids) and (not rnm or rnm not in existing_cr_names):
+                    client_responsibilities.append(dict(r))
+                    if rcid:
+                        existing_cr_ids.add(rcid)
+                    if rnm:
+                        existing_cr_names.add(rnm)
 
         # Map work items to gated items by dependency type
         wi_by_type = {
@@ -940,13 +1060,13 @@ class FinalBaselineService:
             "document_quality_findings": document_quality_findings,
             "schedule_warnings": schedule_warnings,
         })
-        work_eligible_count = summary["work_item_eligible_count"]
-        out_of_scope_count = summary["out_of_scope_records"]
-        pending_review_count = summary["pending_review_count"]
-        milestone_count = summary["milestone_count"]
-        commitment_count = summary["commitment_count"]
-        customer_dep_count = summary["customer_dependencies_count"]
-        contractual_risk_count = summary["contractual_risks_count"]
+        work_eligible_count = summary.get("work_item_eligible_count", len(scope_items))
+        out_of_scope_count = summary.get("out_of_scope_records", len(out_of_scope_items))
+        pending_review_count = summary.get("pending_review_count", len(pending_review_items))
+        milestone_count = summary.get("milestone_count", summary.get("milestones_count", len(milestones)))
+        commitment_count = summary.get("commitment_count", summary.get("commitments_count", len(commitments)))
+        customer_dep_count = summary.get("customer_dependencies_count", len(customer_dependencies))
+        contractual_risk_count = summary.get("contractual_risks_count", len(contractual_risks))
         doc_quality_count = summary.get("document_quality_findings_count", len(document_quality_findings))
 
         # ── 10. Construct Structured UI Dashboard Payload ──

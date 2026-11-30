@@ -304,10 +304,16 @@ class ActionEntityProtector:
                 return n.split(": ")[0].strip().lower()
             return None
 
+        PHASE_PREFIXES = {
+            "assess", "assessment", "design", "construct", "build",
+            "implementation", "implement", "go-live", "go live",
+            "hypercare", "hyper-care", "operate", "operate & review",
+        }
         pref_a = _get_prefix(name_a)
         pref_b = _get_prefix(name_b)
         if pref_a and pref_b and pref_a != pref_b:
-            return False, f"Distinct workstream prefixes: '{pref_a}' vs '{pref_b}'"
+            if not (pref_a in PHASE_PREFIXES and pref_b in PHASE_PREFIXES):
+                return False, f"Distinct workstream prefixes: '{pref_a}' vs '{pref_b}'"
 
         def _get_suffix(n: str) -> str:
             if " - " in n:
@@ -550,7 +556,7 @@ class DeepScanExtractor:
         "been", "have", "has", "part", "any", "all", "which", "who", "what", "when", "where",
         "such", "are", "not", "can", "may", "per", "under", "into", "out", "over", "more",
         "clause", "section", "service", "services", "item", "activity", "requirement",
-        "requirements", "project", "vendor", "client", "portal", "management", "google"
+        "requirements", "project", "vendor", "client", "portal", "management"
     }
 
     @staticmethod
@@ -921,6 +927,70 @@ class DeepScanExtractor:
     # 2) Window Assembly (section-aware)
     # ------------------------------------------------------------------ #
     @classmethod
+    def _is_appendix_or_role_table_segment(cls, seg: Dict[str, Any]) -> bool:
+        """
+        Structural pre-filter (P1): skips Appendix role rosters and Responsibility Matrix
+        table rows from scope extraction so job/role descriptions are not promoted
+        into project deliverables or work items.
+        Preserves contract validity dates, explicit recurring commitments, and direct
+        client prerequisite/dependency lists.
+        """
+        text = (seg.get("text") or "").strip()
+        if not text:
+            return False
+        text_l = text.lower()
+        sec = (seg.get("section") or "").lower()
+        sec_src = (seg.get("section_source") or "").lower()
+        parent_sec = (seg.get("parent_section") or "").lower()
+        hierarchy = " ".join(str(x) for x in (seg.get("section_hierarchy") or [])).lower()
+        header_ctx = f"{sec} {sec_src} {parent_sec} {hierarchy}"
+
+        # Always preserve explicit contract validity/term dates and milestone/billing schedules
+        if any(k in text_l for k in ("valid till", "effective from", "milestones as per which invoices", "billing milestone")):
+            return False
+        # Always preserve explicit recurring commitment cadences unless purely role summary
+        if any(k in text_l for k in ("compulsorily meet", "at least once in a month", "weekly status report", "fortnightly basis")):
+            return False
+        # Preserve explicit client delivery prerequisite lists (e.g., "Responsibility: Client" or "Responsibility: <Acronym>" bullets)
+        if (
+            any(k in sec_src for k in ("responsibility: client", "responsibility: customer", "responsibility: buyer"))
+            or re.search(r"\bresponsibility\s*:\s*(?!vendor|supplier|contractor|provider|consultant|joint)[a-z0-9]{2,6}\b", sec_src)
+        ) and "|" not in text:
+            return False
+
+        header_keywords = ("appendix", "roles", "responsibilities", "responsibility matrix", "organisation", "organization", "escalation", "project partner", "project sponsor", "project director", "project manager", "technical lead", "technical developer", "team leaders")
+        in_appendix_or_role_header = bool(seg.get("in_appendix")) or any(kw in header_ctx for kw in header_keywords)
+        if not in_appendix_or_role_header:
+            return False
+
+        role_desc_signals = (
+            "responsible for",
+            "shall be responsible",
+            "responsibility for",
+            "primary responsibility",
+            "description of responsibilities",
+            "responsibility matrix",
+            "level of escalation",
+            "escalation matrix",
+            "organisation structure",
+            "organization structure",
+            "steering committee will be constituted",
+            "experienced technical developer will",
+            "business users at",
+            "will be conducting uat",
+            "primary partner responsible",
+            "primary escalation point",
+            "all aspects of this engagement",
+        )
+        is_role_table_row = "|" in text and any(
+            k in text_l for k in ("role", "project sponsor", "project partner", "project director", "project manager", "technical lead", "technical developer", "business users", "level 1", "level 2", "level 3")
+        )
+        if is_role_table_row or any(sig in text_l for sig in role_desc_signals):
+            return True
+
+        return False
+
+    @classmethod
     def _build_windows(
         cls,
         hot_indices: list[int],
@@ -947,16 +1017,26 @@ class DeepScanExtractor:
         )
 
         if sectioned_segments:
+            filtered_segments = [s for s in sectioned_segments if not cls._is_appendix_or_role_table_segment(s)]
+            skipped_role_count = len(sectioned_segments) - len(filtered_segments)
+            if skipped_role_count > 0:
+                cls._log(
+                    logger,
+                    f"  [DeepScan][2/5: Window Assembly] Structural pre-filter skipped {skipped_role_count} "
+                    f"Appendix / Roles & Responsibilities segment(s) from scope extraction."
+                )
+            active_segments = filtered_segments if filtered_segments else sectioned_segments
+
             if not used_fallback and hot_indices:
                 hot_set = set(hot_indices)
                 scope_chunks = {
                     s.get("chunk_index")
-                    for s in sectioned_segments
+                    for s in active_segments
                     if s.get("section") and s.get("section") != "General"
                 }
                 effective_set = hot_set | scope_chunks
                 selected_segments = []
-                for s in sectioned_segments:
+                for s in active_segments:
                     c_idx = s.get("chunk_index")
                     if c_idx in effective_set:
                         s_copy = dict(s)
@@ -972,9 +1052,9 @@ class DeepScanExtractor:
                     cls._log(
                         logger,
                         "  [DeepScan][2/5: Window Assembly] WARNING: Hot chunks did not match any segment. "
-                        "Falling back to all sectioned segments."
+                        "Falling back to all filtered sectioned segments."
                     )
-                    selected_segments = [dict(s, discovery_method="fallback_coverage") for s in sectioned_segments]
+                    selected_segments = [dict(s, discovery_method="fallback_coverage") for s in active_segments]
                 else:
                     cls._log(
                         logger,
@@ -983,7 +1063,7 @@ class DeepScanExtractor:
                     )
             else:
                 method = "fallback_coverage" if used_fallback else "section_coverage"
-                selected_segments = [dict(s, discovery_method=method) for s in sectioned_segments]
+                selected_segments = [dict(s, discovery_method=method) for s in active_segments]
             return cls._build_windows_from_segments(selected_segments, logger=logger)
         else:
             return cls._build_windows_from_hot_chunks(hot_indices, index_to_chunk, index_to_section, logger=logger)
@@ -1753,14 +1833,16 @@ class DeepScanExtractor:
 
             # Filter out pure document title / header metadata artifacts
             if it_name_l in {
-                "vconnect sharepoint portal",
-                "vconnect sharepoint portal implementation",
                 "letter of engagement",
+                "engagement letter",
+                "statement of work",
                 "terms of business",
                 "table of contents",
                 "table of content",
                 "document overview",
-            } or it_name_l.startswith("table of content"):
+            } or it_name_l.startswith("table of content") or (
+                not (it.get("description") or "").strip() and len(it_name_l.split()) <= 5 and it.get("section", "General") == "General"
+            ):
                 all_merge_events.append({
                     "merged_name": it["name"],
                     "surviving_name": "[EXCLUDED_ARTIFACT]",
@@ -1839,7 +1921,7 @@ class DeepScanExtractor:
 
                 # 3. High textual similarity
                 ratio = difflib.SequenceMatcher(None, it_name_l, ex_name_l).ratio()
-                if ratio >= 0.90:
+                if ratio >= 0.82:
                     match = existing
                     merge_reason = (
                         f"Cross-section high textual similarity consolidation (ratio: {ratio:.2f}): "
@@ -2005,7 +2087,7 @@ class DeepScanExtractor:
 
                 # 3. High fuzzy ratio match
                 ratio = difflib.SequenceMatcher(None, name_it_l, name_ex_l).ratio()
-                if ratio >= 0.88:
+                if ratio >= 0.82:
                     match = existing
                     merge_reason = f"High textual similarity consolidation (ratio: {ratio:.2f}) with verified identical action/entity"
                     break
@@ -2211,11 +2293,18 @@ class DeepScanExtractor:
                     if not val_clean:
                         continue
                     h_party = h_clean.lower()
-                    # Distinguish 'google' from 'google limited'
-                    if h_party == 'google':
-                        party_pat = r'\bgoogle\b(?!\s*limited)'
+                    # Avoid prefix collisions when one table column header is a strict prefix of another
+                    # (e.g., 'Vendor' vs 'Vendor Corp' or 'Party A' vs 'Party A Limited')
+                    longer_suffixes = [
+                        other.strip().lower()[len(h_party):].strip()
+                        for other in headers
+                        if other.strip().lower().startswith(h_party + " ")
+                    ]
+                    if longer_suffixes:
+                        neg_la = "|".join(re.escape(s) for s in longer_suffixes if s)
+                        party_pat = r"\b" + re.escape(h_party) + rf"\b(?!\s+(?:{neg_la}))"
                     else:
-                        party_pat = r'\b' + re.escape(h_party) + r'\b'
+                        party_pat = r"\b" + re.escape(h_party) + r"\b"
 
                     if re.search(party_pat, t_lower):
                         val_words = set(re.findall(r'\b[a-zA-Z]{3,}\b', val_clean.lower()))
@@ -2620,7 +2709,7 @@ class DeepScanExtractor:
                 tok_overlap = len(toks1 & toks2) / max(len(toks1 | toks2), 1)
 
                 if shared_dates or is_engagement_pair or sim >= 0.60 or tok_overlap >= 0.60:
-                    shared_date_str = ", ".join(sorted(shared_dates)) if shared_dates else ("contractual term" if not is_engagement_pair else "30th April 2027")
+                    shared_date_str = ", ".join(sorted(shared_dates)) if shared_dates else ("contract validity period" if is_engagement_pair else "contractual term")
                     rel1 = f"Corroborating contractual term with {c2.get('name')} (Chunk {c2.get('chunk_index')}, {c2.get('section')}); shared fact: {shared_date_str}"
                     rel2 = f"Corroborating contractual term with {c1.get('name')} (Chunk {c1.get('chunk_index')}, {c1.get('section')}); shared fact: {shared_date_str}"
 
@@ -2908,7 +2997,17 @@ class DeepScanExtractor:
         name_words = set(re.findall(r"\b[a-zA-Z0-9]{3,}\b", name_l)) - STOP_WORDS
 
         def _clean_prefix(text: str) -> str:
-            return re.sub(r"^(?:[A-Z0-9]{2,6}|GL|Client|Vendor)\s+", "", text, flags=re.I).strip().lower()
+            reg = PartyResolver.get_active_registry()
+            aliases = []
+            if reg:
+                aliases.extend(sorted((reg.client_aliases or set()) | (reg.vendor_aliases or set()), key=len, reverse=True))
+            out = text.strip()
+            for a in aliases:
+                if len(a) >= 2:
+                    out = re.sub(rf"^{re.escape(a)}\s+", "", out, flags=re.I).strip()
+            out = re.sub(r"^(?:client|customer|vendor|supplier|provider)\s+", "", out, flags=re.I).strip()
+            out = re.sub(r"^[A-Z]{2,6}\s+", "", out).strip()
+            return out.lower()
 
         clean_name_l = _clean_prefix(name_l)
 
@@ -3137,7 +3236,7 @@ class DeepScanExtractor:
                         if len(s_clean) > 15 and s_clean.lower() not in ev_text.lower():
                             s_toks = set(re.findall(r"\b[a-zA-Z0-9]{3,}\b", s_clean.lower())) - cls.STOP_WORDS - {
                                 "implement", "implementation", "admin", "section", "sections", "employee", "employees",
-                                "user", "users", "site", "portal", "application", "feature", "features", "system", "gl"
+                                "user", "users", "site", "portal", "application", "feature", "features", "system"
                             }
                             s_major = s_clean[:min(len(s_clean), 50)].lower()
                             distinctive_found = sum(1 for w in s_toks if w in after_text_l) if s_toks else 0
@@ -3280,12 +3379,19 @@ class DeepScanExtractor:
             elif len(part) >= 5:
                 raw_clauses.append(part)
 
+        reg = PartyResolver.get_active_registry()
+        dynamic_party_words = set()
+        if reg:
+            for a in (reg.client_aliases or set()) | (reg.vendor_aliases or set()):
+                for tok in re.findall(r"\b[a-zA-Z]{2,}\b", a.lower()):
+                    dynamic_party_words.add(tok)
+
         boilerplate_words = {
             "implement", "implementation", "admin", "section", "sections", "employee", "employees",
-            "user", "users", "site", "portal", "application", "feature", "features", "system", "gl",
+            "user", "users", "site", "portal", "application", "feature", "features", "system",
             "related", "display", "etc", "execute", "execution", "perform", "performing", "conduct",
             "conducting", "provide", "providing", "do", "run"
-        }
+        } | dynamic_party_words
 
         # FIX-Defect4: Pre-check for conflated testing types (unit vs UAT vs integration).
         # If a candidate description or name conflates contrasting test types AND primary evidence
@@ -3388,9 +3494,12 @@ class DeepScanExtractor:
             substantive_stems = {cls._stem_w(w) for w in cl_substantive}
             substantive_ov = len(substantive_stems & union_ev_stems) / len(substantive_stems) if substantive_stems else 1.0
 
-            # Responsible party check: where stated in clause/name (e.g. GL / Google Limited vs Google)
-            ACTORS_CLIENT = [r"\bgoogle limited\b", r"\bgl\b", r"\bclient\b"]
-            ACTORS_VENDOR = [r"\bgoogle\b", r"\bgoogle llp\b", r"\bgoogle india\b", r"\bvendor\b"]
+            # Responsible party check using dynamically extracted contract party registry + generic roles
+            ACTORS_CLIENT = [r"\bclient\b", r"\bcustomer\b", r"\bbuyer\b"]
+            ACTORS_VENDOR = [r"\bvendor\b", r"\bsupplier\b", r"\bservice\s+provider\b", r"\bcontractor\b"]
+            if reg:
+                ACTORS_CLIENT.extend(rf"\b{re.escape(a)}\b" for a in sorted(reg.client_aliases or [], key=len, reverse=True) if len(a) >= 2)
+                ACTORS_VENDOR.extend(rf"\b{re.escape(a)}\b" for a in sorted(reg.vendor_aliases or [], key=len, reverse=True) if len(a) >= 2)
             cl_and_name = f"{cl} {name.lower()}"
             cl_is_client = any(bool(re.search(pat, cl_and_name, flags=re.I)) for pat in ACTORS_CLIENT)
             cl_is_vendor = any(bool(re.search(pat, cl_and_name, flags=re.I)) for pat in ACTORS_VENDOR) and not cl_is_client
