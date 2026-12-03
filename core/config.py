@@ -1,4 +1,5 @@
 import os
+from typing import Any
 from urllib.parse import urlparse, unquote
 from pydantic_settings import BaseSettings
 from pydantic import model_validator
@@ -36,6 +37,19 @@ class Settings(BaseSettings):
     DATABASE_URL: str = ""
     DB_URL: str = ""
     AZURE_DATABASE_URL: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def fallback_blank_env_values(cls, values: Any) -> Any:
+        """Allow blank numeric/boolean .env entries (e.g. DB_PORT=) to fall back to defaults."""
+        if not isinstance(values, dict):
+            return values
+        cleaned = dict(values)
+        for field_name, field_info in cls.model_fields.items():
+            raw_val = cleaned.get(field_name)
+            if isinstance(raw_val, str) and raw_val.strip() == "" and field_info.annotation in (int, float, bool):
+                cleaned.pop(field_name)
+        return cleaned
 
     @model_validator(mode="after")
     def parse_database_url(self):
