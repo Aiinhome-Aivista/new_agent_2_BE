@@ -20,8 +20,8 @@ except ImportError:
 
 
 class AzureStorageProvider(BaseStorageProvider):
-    """Azure Blob Storage provider using DefaultAzureCredential (Managed Identity / Entra ID)
-    with backward-compatible support for connection strings and full BaseStorageProvider contract."""
+    """Azure Blob Storage provider supporting connection-string authentication first
+    with fallback to DefaultAzureCredential (Managed Identity / Entra ID) and full BaseStorageProvider contract."""
 
     def __init__(self):
         if not BlobServiceClient:
@@ -46,8 +46,16 @@ class AzureStorageProvider(BaseStorageProvider):
             raise ValueError("AZURE_CONTAINER_NAME environment variable is required.")
 
         try:
-            # 1. Primary: Authenticate using Managed Identity / Entra ID via DefaultAzureCredential
-            if self.account_name:
+            # 1. Primary: Connection String when explicitly provided
+            if self.connection_string:
+                self.blob_service_client = BlobServiceClient.from_connection_string(self.connection_string)
+                logger.info(
+                    "Azure Blob Storage initialized successfully using Connection String (Container: %s).",
+                    self.container_name,
+                )
+
+            # 2. Fallback: Managed Identity / Entra ID via DefaultAzureCredential
+            elif self.account_name:
                 if not DefaultAzureCredential:
                     raise ImportError("azure-identity is not installed. Please install azure-identity to use DefaultAzureCredential.")
 
@@ -63,18 +71,10 @@ class AzureStorageProvider(BaseStorageProvider):
                     self.container_name,
                 )
 
-            # 2. Secondary fallback: Connection String
-            elif self.connection_string:
-                self.blob_service_client = BlobServiceClient.from_connection_string(self.connection_string)
-                logger.info(
-                    "Azure Blob Storage initialized successfully using Connection String (Container: %s).",
-                    self.container_name,
-                )
-
             else:
                 raise ValueError(
-                    "Either AZURE_STORAGE_ACCOUNT (for DefaultAzureCredential) or "
-                    "AZURE_STORAGE_CONNECTION_STRING must be set in the environment."
+                    "Either AZURE_STORAGE_CONNECTION_STRING or "
+                    "AZURE_STORAGE_ACCOUNT (for DefaultAzureCredential) must be set in the environment."
                 )
 
             self.container_client = self.blob_service_client.get_container_client(self.container_name)
