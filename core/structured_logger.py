@@ -7,6 +7,7 @@ trace context propagation (trace_id, project_id, document_id) across threads.
 
 import json
 import logging
+import os
 import sys
 import time
 from contextvars import ContextVar
@@ -74,8 +75,11 @@ class AgentLogger:
     def _setup_default_handler(self):
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(StructuredJsonFormatter())
+        verbose = os.getenv("VERBOSE_BACKEND_LOGS", "false").lower() in ("true", "1", "yes")
+        target_level = logging.INFO if verbose else logging.WARNING
+        handler.setLevel(target_level)
         self.logger.addHandler(handler)
-        self.logger.setLevel(logging.INFO)
+        self.logger.setLevel(target_level)
         self.logger.propagate = False
 
     def bind(self, trace_id: Optional[str] = None, project_id: Optional[int] = None,
@@ -92,6 +96,8 @@ class AgentLogger:
 
     def log_event(self, level: int, message: str, **kwargs):
         """Logs a message with additional structured attributes."""
+        if not self.logger.isEnabledFor(level):
+            return
         record = self.logger.makeRecord(
             self.logger.name, level, "(unknown)", 0, message, (), None
         )

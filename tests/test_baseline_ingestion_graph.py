@@ -227,8 +227,8 @@ def test_07_final_baseline_service_builds_cleanly_with_staffing_roles(tmp_path):
     assert res["summary"]["canonical_candidates"] >= 0
 
 
-def test_08_no_logs_directory_or_files_created_by_default():
-    """Verify BaselineLogger and Step4..Step10 inspectors create no logs/ folder by default."""
+def test_08_no_logs_directory_or_files_created_by_default(capsys):
+    """Verify BaselineLogger and Step4..Step10 create no logs/ folder or stdout log spam by default."""
     from services.baseline_logger import BaselineLogger, BaseStepInspectorLogger, disk_logs_enabled, disk_artifacts_enabled
     from services.step5_inspector import Step5Inspector
     from services.step6_tracer import Step6Tracer
@@ -244,12 +244,14 @@ def test_08_no_logs_directory_or_files_created_by_default():
     default_logs_dir = os.path.join(backend_root, "logs")
 
     logger = BaselineLogger(999, 999)
-    logger.log("Disk log creation check")
+    logger.banner("Quiet banner")
+    logger.log("Quiet log")
     assert logger.log_dir == ""
     assert logger.run_log_path == ""
 
     step_logger = BaseStepInspectorLogger("step_check", 999, 999, "20261204_000000")
-    step_logger.log("Step inspector check")
+    step_logger.banner("Quiet step banner")
+    step_logger.log("Quiet step log")
     assert step_logger.log_dir == ""
 
     s5 = Step5Inspector.execute_inspection(999, 999, "doc.docx", step4_artifact={"final_verdict": "STEP_4_VALIDATION_PASSED", "structured_records": []}, run_id="r1", timestamp_str="20261204_000000")
@@ -259,6 +261,8 @@ def test_08_no_logs_directory_or_files_created_by_default():
     s9 = Step9Inspector.execute_inspection(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], step8_artifact=s8["step8_artifact"], run_id="r1", timestamp_str="20261204_000000")
     s10 = Step10Inspector.execute_synthesis(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], step8_artifact=s8["step8_artifact"], step9_artifact=s9["step9_artifact"], run_id="r1", timestamp_str="20261204_000000")
 
+    captured = capsys.readouterr()
+    assert captured.out == "", f"Expected silent stdout by default, got: {captured.out!r}"
     assert s10["step10_log_path"] == ""
     assert s10["step10_run_json_path"] == ""
     assert not os.path.exists(default_logs_dir), "Backend logs/ directory must NOT be created by default"
