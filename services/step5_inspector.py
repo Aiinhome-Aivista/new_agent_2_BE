@@ -23,7 +23,7 @@ from services.scope_deduplicator import ScopeDeduplicator
 from services.normalization_service import NormalizationService
 
 
-from services.baseline_logger import BaseStepInspectorLogger
+from services.baseline_logger import BaseStepInspectorLogger, disk_artifacts_enabled, resolve_logs_dir
 
 class Step5Logger(BaseStepInspectorLogger):
     """
@@ -104,19 +104,13 @@ class Step5Inspector:
         db_conn: Any = None,
         **kwargs: Any,
     ) -> dict:
-        if logs_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            logs_dir = os.path.join(backend_root, "logs")
-        try:
-            os.makedirs(logs_dir, exist_ok=True)
-        except Exception:
-            pass
+        logs_dir = resolve_logs_dir(logs_dir)
 
         step4_artifact = step4_artifact or {}
         if not step4_json_path:
-            step4_json_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.json")
+            step4_json_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.json") if logs_dir else ""
         if not step4_log_path:
-            step4_log_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.log")
+            step4_log_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.log") if logs_dir else ""
 
         t_start = time.time()
         logger = Step5Logger(project_id, document_id, timestamp_str, log_dir=logs_dir)
@@ -127,10 +121,11 @@ class Step5Inspector:
         logger.input("Document Name", doc_name)
         logger.input("Run ID", run_id)
         logger.input("Execution Mode", mode)
-        logger.input("Step 4 Artifact Source", step4_json_path)
-        logger.input("Step 4 Log Source", step4_log_path)
-        logger.log(f"Log File (Run Specific): {logger.run_log_path}")
-        logger.log(f"Log File (Cumulative Active): {logger.active_log_path}")
+        logger.input("Step 4 Artifact Source", step4_json_path or "IN_MEMORY")
+        logger.input("Step 4 Log Source", step4_log_path or "DISABLED")
+        if logger.run_log_path:
+            logger.log(f"Log File (Run Specific): {logger.run_log_path}")
+            logger.log(f"Log File (Cumulative Active): {logger.active_log_path}")
 
         # ── Step 5 Safety Confirmations ──
         logger.section("STEP 5 SAFETY CONTROLS INITIALIZATION")
@@ -525,16 +520,17 @@ class Step5Inspector:
                 },
             )
 
-        # ── Save Step 5 JSON Artifacts ──
+        # ── Save Step 5 JSON Artifacts (only when ENABLE_DISK_ARTIFACTS is enabled) ──
+        write_artifacts = disk_artifacts_enabled() and bool(logs_dir)
         json_filename = f"step5_inspection_p{project_id}_d{document_id}_{timestamp_str}.json"
         json_active_filename = f"step5_inspection_p{project_id}_d{document_id}.json"
         preview_filename = f"step5_preview_p{project_id}_d{document_id}_{timestamp_str}.json"
         preview_active_filename = f"step5_preview_p{project_id}_d{document_id}.json"
 
-        json_run_path = os.path.join(logs_dir, json_filename)
-        json_active_path = os.path.join(logs_dir, json_active_filename)
-        preview_run_path = os.path.join(logs_dir, preview_filename)
-        preview_active_path = os.path.join(logs_dir, preview_active_filename)
+        json_run_path = os.path.join(logs_dir, json_filename) if write_artifacts else ""
+        json_active_path = os.path.join(logs_dir, json_active_filename) if write_artifacts else ""
+        preview_run_path = os.path.join(logs_dir, preview_filename) if write_artifacts else ""
+        preview_active_path = os.path.join(logs_dir, preview_active_filename) if write_artifacts else ""
 
         total_duration = time.time() - t_start
 
@@ -615,7 +611,7 @@ class Step5Inspector:
             "quarantined_records": quarantined_records,
         }
 
-        if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+        if write_artifacts:
             with open(json_run_path, "w", encoding="utf-8") as f:
                 json.dump(step5_artifact, f, indent=2, default=str)
             with open(json_active_path, "w", encoding="utf-8") as f:
@@ -627,10 +623,12 @@ class Step5Inspector:
                 json.dump(step5_preview, f, indent=2, default=str)
 
         logger.banner("STEP 5 COMPLETE — PIPELINE CONTINUING TO STEPS 6-9 (STEP 10 STRICTLY DISABLED)")
-        logger.process(f"Step 5 JSON diagnostic saved to: {json_active_path}")
-        logger.process(f"Historical run artifact saved to: {json_run_path}")
-        logger.process(f"Step 5 Preview artifact saved to: {preview_active_path}")
-        logger.process(f"Step 5 log saved to: {logger.run_log_path}")
+        if write_artifacts:
+            logger.process(f"Step 5 JSON diagnostic saved to: {json_active_path}")
+            logger.process(f"Historical run artifact saved to: {json_run_path}")
+            logger.process(f"Step 5 Preview artifact saved to: {preview_active_path}")
+        if logger.run_log_path:
+            logger.process(f"Step 5 log saved to: {logger.run_log_path}")
         logger.output("Step 5 Final Execution Status", execution_status)
 
         return {

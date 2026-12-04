@@ -61,7 +61,7 @@ class FinalBaselineService:
         """
         backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if logs_dir is None:
-            logs_dir = os.path.join(backend_root, "logs")
+            logs_dir = ""
 
         # Helper to load step json data
         def _get_step_json(step_num: int, default_pattern: str) -> Dict[str, Any]:
@@ -77,7 +77,7 @@ class FinalBaselineService:
             patterns = [default_pattern]
             if step_num == 3:
                 patterns.append("baseline_inspection")
-            if os.path.exists(logs_dir):
+            if logs_dir and os.path.exists(logs_dir):
                 all_fnames = [os.path.join(logs_dir, fn) for fn in os.listdir(logs_dir) if fn.endswith(".json")]
                 # Sort newest by modification time first
                 all_fnames.sort(key=lambda p: os.path.getmtime(p), reverse=True)
@@ -174,17 +174,21 @@ class FinalBaselineService:
         s9 = _get_step_json(9, "step9_recurring")
         s10 = _get_step_json(10, "step10_final_el_analysis")
 
-        # Load risk lifecycle snapshot if available
-        lifecycle_dir = os.path.join(logs_dir, f"risk_lifecycle_p{project_id}")
-        snap_file = os.path.join(lifecycle_dir, f"snapshot_v01_{run_id}.json")
-        active_snap = os.path.join(lifecycle_dir, "active_risk_lifecycle.json")
-        risk_snap = {}
-        candidate_snaps = [snap_file, active_snap]
-        if os.path.exists(logs_dir):
+        # Load risk lifecycle snapshot if available (canonical data/projects/{project_id}/risk_lifecycle first)
+        canonical_lifecycle_dir = os.path.join(backend_root, "data", "projects", str(project_id), "risk_lifecycle")
+        candidate_snaps = [
+            os.path.join(canonical_lifecycle_dir, f"snapshot_v01_{run_id}.json"),
+            os.path.join(canonical_lifecycle_dir, "active_risk_lifecycle.json"),
+        ]
+        if logs_dir and os.path.exists(logs_dir):
+            lifecycle_dir = os.path.join(logs_dir, f"risk_lifecycle_p{project_id}")
+            candidate_snaps.append(os.path.join(lifecycle_dir, f"snapshot_v01_{run_id}.json"))
+            candidate_snaps.append(os.path.join(lifecycle_dir, "active_risk_lifecycle.json"))
             for d in sorted(os.listdir(logs_dir), reverse=True):
                 if d.startswith("risk_lifecycle_"):
                     candidate_snaps.append(os.path.join(logs_dir, d, "active_risk_lifecycle.json"))
                     candidate_snaps.append(os.path.join(logs_dir, d, f"snapshot_v01_{run_id}.json"))
+        risk_snap = {}
 
         for sf in candidate_snaps:
             if os.path.exists(sf):
@@ -1881,7 +1885,7 @@ class FinalBaselineService:
             logs_dir = os.path.join(backend_root, "logs") if base_dir is None else os.path.join(base_dir, "logs")
             s4_path = os.path.join(logs_dir, f"step4_inspection_p{project_id}_d{document_id}.json")
             if not os.path.exists(s4_path):
-                if os.path.exists(logs_dir):
+                if logs_dir and os.path.exists(logs_dir):
                     for fn in os.listdir(logs_dir):
                         if fn.startswith(f"step4_inspection_p{project_id}_") and fn.endswith(".json"):
                             s4_path = os.path.join(logs_dir, fn)

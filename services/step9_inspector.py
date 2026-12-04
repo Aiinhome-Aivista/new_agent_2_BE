@@ -25,7 +25,7 @@ from services.deadline_inference_service import DeadlineInferenceService
 from core.baseline_config import TRIGGER_PATTERNS, GATING_RULES, WORKING_DAY_BUFFER
 
 
-from services.baseline_logger import BaseStepInspectorLogger
+from services.baseline_logger import BaseStepInspectorLogger, disk_artifacts_enabled, resolve_logs_dir
 
 
 class Step9Logger(BaseStepInspectorLogger):
@@ -64,13 +64,8 @@ class Step9Inspector:
         mode: str = "DRY_RUN",
         **kwargs: Any,
     ) -> dict:
-        if logs_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            logs_dir = os.path.join(backend_root, "logs")
-        try:
-            os.makedirs(logs_dir, exist_ok=True)
-        except Exception:
-            pass
+        logs_dir = resolve_logs_dir(logs_dir)
+        write_artifacts = disk_artifacts_enabled() and bool(logs_dir)
 
         step4_artifact = step4_artifact or {}
         step5_artifact = step5_artifact or {}
@@ -149,9 +144,9 @@ class Step9Inspector:
                     "status": "BLOCKED",
                 },
             }
-            json_run_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}_{timestamp_str}.json")
-            json_active_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}.json")
-            if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+            json_run_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}_{timestamp_str}.json") if write_artifacts else ""
+            json_active_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}.json") if write_artifacts else ""
+            if write_artifacts:
                 with open(json_run_path, "w", encoding="utf-8") as f:
                     json.dump(blocked_artifact, f, indent=2, default=str)
                 with open(json_active_path, "w", encoding="utf-8") as f:
@@ -745,11 +740,11 @@ class Step9Inspector:
             },
         }
 
-        # Write Artifact Files
-        json_run_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}_{timestamp_str}.json")
-        json_active_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}.json")
+        # Write Artifact Files (only when ENABLE_DISK_ARTIFACTS is enabled)
+        json_run_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}_{timestamp_str}.json") if write_artifacts else ""
+        json_active_path = os.path.join(logs_dir, f"step9_recurring_p{project_id}_d{document_id}.json") if write_artifacts else ""
 
-        if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+        if write_artifacts:
             with open(json_run_path, "w", encoding="utf-8") as f:
                 json.dump(step9_artifact, f, indent=2, default=str)
             with open(json_active_path, "w", encoding="utf-8") as f:

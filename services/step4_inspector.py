@@ -38,7 +38,7 @@ from core.baseline_config import (
 )
 
 
-from services.baseline_logger import BaseStepInspectorLogger
+from services.baseline_logger import BaseStepInspectorLogger, disk_artifacts_enabled, resolve_logs_dir
 
 class Step4Logger(BaseStepInspectorLogger):
     """
@@ -706,13 +706,7 @@ class Step4Inspector:
         Executes Step 4 Scope Classification & Structuring under inspection mode,
         generating separate Step 4 log and JSON artifacts.
         """
-        if logs_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            logs_dir = os.path.join(backend_root, "logs")
-        try:
-            os.makedirs(logs_dir, exist_ok=True)
-        except Exception:
-            pass
+        logs_dir = resolve_logs_dir(logs_dir)
 
         if raw_candidates is None:
             if step3_artifact and isinstance(step3_artifact, dict):
@@ -721,10 +715,10 @@ class Step4Inspector:
                 raw_candidates = []
 
         if not step3_json_path:
-            step3_json_path = os.path.join(logs_dir, f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json")
+            step3_json_path = os.path.join(logs_dir, f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json") if logs_dir else ""
 
         if not step3_log_path:
-            step3_log_path = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log")
+            step3_log_path = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log") if logs_dir else ""
 
         logger = Step4Logger(project_id, document_id, timestamp_str, log_dir=logs_dir)
         t_start = time.time()
@@ -1012,11 +1006,12 @@ class Step4Inspector:
                 },
             )
 
-        # ── Save Step 4 JSON Artifacts ──
+        # ── Save Step 4 JSON Artifacts (only when ENABLE_DISK_ARTIFACTS is enabled) ──
+        write_artifacts = disk_artifacts_enabled() and bool(logs_dir)
         json_filename = f"step4_inspection_p{project_id}_d{document_id}_{timestamp_str}.json"
         json_active_filename = f"step4_inspection_p{project_id}_d{document_id}.json"
-        json_run_path = os.path.join(logs_dir, json_filename)
-        json_active_path = os.path.join(logs_dir, json_active_filename)
+        json_run_path = os.path.join(logs_dir, json_filename) if write_artifacts else ""
+        json_active_path = os.path.join(logs_dir, json_active_filename) if write_artifacts else ""
 
         mandatory_checks = [
             quality_results["missing_or_duplicate_ids"],
@@ -1085,16 +1080,18 @@ class Step4Inspector:
             ],
         }
 
-        if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+        if write_artifacts:
             with open(json_run_path, "w", encoding="utf-8") as f:
                 json.dump(step4_artifact, f, indent=2, default=str)
             with open(json_active_path, "w", encoding="utf-8") as f:
                 json.dump(step4_artifact, f, indent=2, default=str)
 
         logger.banner("STEP 4 INSPECTION COMPLETE — ADVANCING TO STEP 5 SAFETY GATE")
-        logger.process(f"Step 4 JSON artifact saved to: {json_active_path}")
-        logger.process(f"Historical run artifact saved to: {json_run_path}")
-        logger.process(f"Step 4 log saved to: {logger.run_log_path}")
+        if write_artifacts:
+            logger.process(f"Step 4 JSON artifact saved to: {json_active_path}")
+            logger.process(f"Historical run artifact saved to: {json_run_path}")
+        if logger.run_log_path:
+            logger.process(f"Step 4 log saved to: {logger.run_log_path}")
         logger.output("Final Step 4 Verdict", final_verdict)
 
         return {

@@ -116,7 +116,6 @@ class BaselineIngestionState(TypedDict, total=False):
     step10_results: Optional[dict]
     step10_time: float
     step_data_map: Optional[dict]
-    grouped_results: Optional[dict]
     final_artifact: Optional[dict]
     final_save_report: Optional[dict]
     persist_report: Optional[dict]
@@ -164,14 +163,12 @@ def node_parse_document(state: BaselineIngestionState) -> BaselineIngestionState
             state['doc_type'] = doc_type
             state['storage_key'] = storage_key
 
-            # Setup run ID, timestamp, logs directory
+            # Setup run ID, timestamp; skip creating logs directory unless disk logging is explicitly enabled
+            from services.baseline_logger import disk_artifacts_enabled, disk_logs_enabled, resolve_logs_dir
+
             timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             run_id = f"run_{timestamp_str}_{uuid.uuid4().hex[:6]}"
-            logs_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
-            try:
-                os.makedirs(logs_dir, exist_ok=True)
-            except Exception:
-                pass
+            logs_dir = resolve_logs_dir()
 
             state['run_id'] = run_id
             state['timestamp_str'] = timestamp_str
@@ -353,8 +350,9 @@ def node_extract_candidates(state: BaselineIngestionState) -> BaselineIngestionS
             }
             state['diagnostic_artifact'] = diagnostic_artifact
 
-            # Save inspection artifact JSON
-            if logs_dir:
+            # Save inspection artifact JSON only when disk artifacts are enabled
+            from services.baseline_logger import disk_artifacts_enabled
+            if logs_dir and disk_artifacts_enabled():
                 try:
                     insp_path = os.path.join(logs_dir, f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json")
                     with open(insp_path, "w", encoding="utf-8") as f:
@@ -758,7 +756,7 @@ def node_contractual_risk(state: BaselineIngestionState) -> BaselineIngestionSta
                 step7_artifact=step7_results.get("step7_artifact") or {},
                 step9_artifact=step9_results.get("step9_artifact") or {},
                 run_id=run_id,
-                logs_dir=logs_dir,
+                logs_dir=None,
             )
             risk_time = time.time() - t_risk
 
@@ -783,8 +781,8 @@ def node_contractual_risk(state: BaselineIngestionState) -> BaselineIngestionSta
 # ── NODE 11: Final EL Synthesis, Grouped Artifacts & Persistence ──────────────
 def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineIngestionState:
     """
-    Node 11 (Step 10 + Consolidation): Final EL Analysis, Dashboard Synthesis & DB Persistence.
-    Consolidates Steps 1-10 into authoritative baseline JSON, audits grouped logs/JSONs,
+    Node 11 (Step 10 + Synthesis): Final EL Analysis, Dashboard Synthesis & DB Persistence.
+    Consolidates Steps 1-10 into authoritative baseline JSON
     and atomically persists draft baseline to database if PERSIST_DRAFT mode is active.
     """
     with telemetry.span("node_final_synthesis_and_persist", {"project_id": state.get('project_id'), "document_id": state.get('document_id')}):
@@ -792,7 +790,6 @@ def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineI
         logger = state.get('logger')
         try:
             from services.step10_inspector import Step10Inspector
-            from services.grouped_artifact_service import GroupedArtifactService
             from services.final_baseline_service import FinalBaselineService
             from repositories.baseline_repository import BaselineRepository
 
@@ -840,18 +837,21 @@ def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineI
             state['step10_time'] = step10_time
 
             # Build step_data_map
-            step1_3_run_log = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log")
-            if not os.path.exists(step1_3_run_log) and hasattr(logger, "run_log_path") and os.path.exists(logger.run_log_path):
-                try:
-                    shutil.copyfile(logger.run_log_path, step1_3_run_log)
-                except Exception:
-                    pass
+            from services.baseline_logger import disk_logs_enabled
+            step1_3_run_log = ""
+            if logs_dir and disk_logs_enabled():
+                step1_3_run_log = os.path.join(logs_dir, f"baseline_p{project_id}_d{document_id}_{timestamp_str}.log")
+                if not os.path.exists(step1_3_run_log) and hasattr(logger, "run_log_path") and logger.run_log_path and os.path.exists(logger.run_log_path):
+                    try:
+                        shutil.copyfile(logger.run_log_path, step1_3_run_log)
+                    except Exception:
+                        pass
 
             step_data_map = {
                 1: {
                     "name": "Step 1: Document Parsing & Text Extraction",
                     "status": "COMPLETED",
-                    "log_path": step1_3_run_log if os.path.exists(step1_3_run_log) else getattr(logger, "run_log_path", None),
+                    "log_path": step1_3_run_log if (step1_3_run_log and os.path.exists(step1_3_run_log)) else getattr(logger, "run_log_path", ""),
                     "json_data": diagnostic_artifact.get("step1_document_parsing", {}),
                     "source_artifact": f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json",
                     "duration": state.get('step1_time', 0.0),
@@ -859,7 +859,7 @@ def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineI
                 2: {
                     "name": "Step 2: Scope Section Detection",
                     "status": "COMPLETED",
-                    "log_path": step1_3_run_log if os.path.exists(step1_3_run_log) else getattr(logger, "run_log_path", None),
+                    "log_path": step1_3_run_log if (step1_3_run_log and os.path.exists(step1_3_run_log)) else getattr(logger, "run_log_path", ""),
                     "json_data": diagnostic_artifact.get("step2_section_detection", {}),
                     "source_artifact": f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json",
                     "duration": state.get('step2_time', 0.0),
@@ -867,7 +867,7 @@ def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineI
                 3: {
                     "name": "Step 3: Candidate Scope Extraction",
                     "status": "COMPLETED",
-                    "log_path": step1_3_run_log if os.path.exists(step1_3_run_log) else getattr(logger, "run_log_path", None),
+                    "log_path": step1_3_run_log if (step1_3_run_log and os.path.exists(step1_3_run_log)) else getattr(logger, "run_log_path", ""),
                     "json_data": diagnostic_artifact.get("step3_candidate_extraction", {}),
                     "source_artifact": f"baseline_inspection_p{project_id}_d{document_id}_{timestamp_str}.json",
                     "duration": state.get('step3_time', 0.0),
@@ -930,18 +930,6 @@ def node_final_synthesis_and_persist(state: BaselineIngestionState) -> BaselineI
                 },
             }
             state['step_data_map'] = step_data_map
-
-            # Consolidate grouped artifacts (3 logs & 3 JSONs)
-            grouped_results = GroupedArtifactService.consolidate(
-                project_id=project_id,
-                document_id=document_id,
-                doc_name=doc_name,
-                run_id=run_id,
-                timestamp_str=timestamp_str,
-                logs_dir=logs_dir,
-                step_data=step_data_map,
-            )
-            state['grouped_results'] = grouped_results
 
             # Build and save authoritative final baseline
             final_artifact = FinalBaselineService.build_final_baseline(

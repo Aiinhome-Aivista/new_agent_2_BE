@@ -29,7 +29,7 @@ class RiskLifecycleService:
 
     @classmethod
     def get_lifecycle_dir(cls, project_id: int, logs_dir: Optional[str] = None) -> str:
-        if logs_dir is None:
+        if not logs_dir:
             backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             lifecycle_dir = os.path.join(backend_root, "data", "projects", str(project_id), "risk_lifecycle")
         else:

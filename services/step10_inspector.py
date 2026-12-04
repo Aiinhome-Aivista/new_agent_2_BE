@@ -19,7 +19,7 @@ from datetime import datetime, timezone, date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 
-from services.baseline_logger import BaseStepInspectorLogger
+from services.baseline_logger import BaseStepInspectorLogger, disk_artifacts_enabled, resolve_logs_dir
 
 
 class Step10Logger(BaseStepInspectorLogger):
@@ -57,13 +57,7 @@ class Step10Inspector:
         mode: str = "DRY_RUN",
         **kwargs: Any,
     ) -> dict:
-        if logs_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            logs_dir = os.path.join(backend_root, "logs")
-        try:
-            os.makedirs(logs_dir, exist_ok=True)
-        except Exception:
-            pass
+        logs_dir = resolve_logs_dir(logs_dir)
 
         step4_artifact = step4_artifact or {}
         step5_artifact = step5_artifact or {}
@@ -506,12 +500,12 @@ class Step10Inspector:
             },
         }
 
-        # Write Step 10 Artifact Files
-        logs_dir = logs_dir or os.path.dirname(logger.run_log_path)
-        json_run_path = os.path.join(logs_dir, f"step10_final_el_analysis_p{project_id}_d{document_id}_{timestamp_str}.json")
-        json_active_path = os.path.join(logs_dir, f"step10_final_el_analysis_p{project_id}_d{document_id}.json")
+        # Write Step 10 Artifact Files (only when ENABLE_DISK_ARTIFACTS is enabled)
+        write_artifacts = disk_artifacts_enabled() and bool(logs_dir)
+        json_run_path = os.path.join(logs_dir, f"step10_final_el_analysis_p{project_id}_d{document_id}_{timestamp_str}.json") if write_artifacts else ""
+        json_active_path = os.path.join(logs_dir, f"step10_final_el_analysis_p{project_id}_d{document_id}.json") if write_artifacts else ""
 
-        if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+        if write_artifacts:
             with open(json_run_path, "w", encoding="utf-8") as f:
                 json.dump(step10_artifact, f, indent=2, default=str)
             with open(json_active_path, "w", encoding="utf-8") as f:

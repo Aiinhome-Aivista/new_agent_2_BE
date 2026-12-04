@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
 
 
-from services.baseline_logger import BaseStepInspectorLogger
+from services.baseline_logger import BaseStepInspectorLogger, disk_artifacts_enabled, resolve_logs_dir
 
 
 class Step7Logger(BaseStepInspectorLogger):
@@ -64,13 +64,7 @@ class Step7Analyzer:
         logs_dir: Optional[str] = None,
         **kwargs: Any,
     ) -> dict:
-        if logs_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            logs_dir = os.path.join(backend_root, "logs")
-        try:
-            os.makedirs(logs_dir, exist_ok=True)
-        except Exception:
-            pass
+        logs_dir = resolve_logs_dir(logs_dir)
 
         step3_artifact = step3_artifact or {}
         step4_artifact = step4_artifact or {}
@@ -587,11 +581,12 @@ class Step7Analyzer:
             "findings": findings,
         }
 
-        # Write Artifact Files
-        json_run_path = os.path.join(logs_dir, f"step7_gap_analysis_p{project_id}_d{document_id}_{timestamp_str}.json")
-        json_active_path = os.path.join(logs_dir, f"step7_gap_analysis_p{project_id}_d{document_id}.json")
+        # Write Artifact Files (only when ENABLE_DISK_ARTIFACTS is enabled)
+        write_artifacts = disk_artifacts_enabled() and bool(logs_dir)
+        json_run_path = os.path.join(logs_dir, f"step7_gap_analysis_p{project_id}_d{document_id}_{timestamp_str}.json") if write_artifacts else ""
+        json_active_path = os.path.join(logs_dir, f"step7_gap_analysis_p{project_id}_d{document_id}.json") if write_artifacts else ""
 
-        if os.getenv("ENABLE_DISK_ARTIFACTS", "true").lower() in ("true", "1", "yes"):
+        if write_artifacts:
             with open(json_run_path, "w", encoding="utf-8") as f:
                 json.dump(step7_artifact, f, indent=2, default=str)
             with open(json_active_path, "w", encoding="utf-8") as f:
@@ -609,9 +604,11 @@ class Step7Analyzer:
         logger.output("Modifies Baseline", False)
 
         logger.banner("STEP 7 COMPLETE — INSPECTION PIPELINE ADVANCED TO COMPLETION")
-        logger.log(f"Step 7 JSON artifact saved to: {json_active_path}")
-        logger.log(f"Step 7 historical run artifact saved to: {json_run_path}")
-        logger.log(f"Step 7 log saved to: {logger.run_log_path}")
+        if write_artifacts:
+            logger.log(f"Step 7 JSON artifact saved to: {json_active_path}")
+            logger.log(f"Step 7 historical run artifact saved to: {json_run_path}")
+        if logger.run_log_path:
+            logger.log(f"Step 7 log saved to: {logger.run_log_path}")
 
         return {
             "run_id": run_id,

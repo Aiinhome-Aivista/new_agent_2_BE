@@ -111,7 +111,7 @@ def test_04_error_short_circuit_in_graph():
     assert final_state.get('is_completed') is False
 
 
-def test_05_node_scope_structuring_execution():
+def test_05_node_scope_structuring_execution(tmp_path):
     """Verify node_scope_structuring correctly calls Step4Inspector with step3_artifact and raw_candidates."""
     from agents.baseline_ingestion_graph import node_scope_structuring
     from services.step4_inspector import Step4Inspector
@@ -150,7 +150,7 @@ def test_05_node_scope_structuring_execution():
         },
         'run_id': 'test_run_123',
         'timestamp_str': '20261130_000000',
-        'logs_dir': os.path.join(os.path.dirname(__file__), '..', 'logs'),
+        'logs_dir': str(tmp_path),
         'logger': mock_logger,
         'emit': mock_emit,
         'pipeline_error': None,
@@ -197,7 +197,7 @@ def test_06_step4_inspector_accepts_step3_artifact_and_arbitrary_kwargs():
     assert res["total_candidates"] == 1
 
 
-def test_07_final_baseline_service_builds_cleanly_with_staffing_roles():
+def test_07_final_baseline_service_builds_cleanly_with_staffing_roles(tmp_path):
     """Verify FinalBaselineService.build_final_baseline handles staffing roles and regex patterns without NameError."""
     from services.final_baseline_service import FinalBaselineService
 
@@ -211,7 +211,6 @@ def test_07_final_baseline_service_builds_cleanly_with_staffing_roles():
         10: {'json_data': {}},
     }
 
-    logs_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
     res = FinalBaselineService.build_final_baseline(
         project_id=10,
         document_id=13,
@@ -219,12 +218,49 @@ def test_07_final_baseline_service_builds_cleanly_with_staffing_roles():
         run_id="test_run_final",
         execution_mode="DRY_RUN",
         step_data=mock_step_data,
-        logs_dir=logs_dir,
+        logs_dir=str(tmp_path),
     )
 
     assert res is not None
     assert "readiness_status" in res
     assert "summary" in res
     assert res["summary"]["canonical_candidates"] >= 0
+
+
+def test_08_no_logs_directory_or_files_created_by_default():
+    """Verify BaselineLogger and Step4..Step10 inspectors create no logs/ folder by default."""
+    from services.baseline_logger import BaselineLogger, BaseStepInspectorLogger, disk_logs_enabled, disk_artifacts_enabled
+    from services.step5_inspector import Step5Inspector
+    from services.step6_tracer import Step6Tracer
+    from services.step7_analyzer import Step7Analyzer
+    from services.step8_inspector import Step8Inspector
+    from services.step9_inspector import Step9Inspector
+    from services.step10_inspector import Step10Inspector
+
+    assert disk_logs_enabled() is False
+    assert disk_artifacts_enabled() is False
+
+    backend_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    default_logs_dir = os.path.join(backend_root, "logs")
+
+    logger = BaselineLogger(999, 999)
+    logger.log("Disk log creation check")
+    assert logger.log_dir == ""
+    assert logger.run_log_path == ""
+
+    step_logger = BaseStepInspectorLogger("step_check", 999, 999, "20261204_000000")
+    step_logger.log("Step inspector check")
+    assert step_logger.log_dir == ""
+
+    s5 = Step5Inspector.execute_inspection(999, 999, "doc.docx", step4_artifact={"final_verdict": "STEP_4_VALIDATION_PASSED", "structured_records": []}, run_id="r1", timestamp_str="20261204_000000")
+    s6 = Step6Tracer.execute_inspection(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], run_id="r1", timestamp_str="20261204_000000")
+    s7 = Step7Analyzer.execute_inspection(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], step6_artifact=s6["step6_artifact"], run_id="r1", timestamp_str="20261204_000000")
+    s8 = Step8Inspector.execute_inspection(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], run_id="r1", timestamp_str="20261204_000000")
+    s9 = Step9Inspector.execute_inspection(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], step8_artifact=s8["step8_artifact"], run_id="r1", timestamp_str="20261204_000000")
+    s10 = Step10Inspector.execute_synthesis(999, 999, "doc.docx", step5_artifact=s5["step5_artifact"], step8_artifact=s8["step8_artifact"], step9_artifact=s9["step9_artifact"], run_id="r1", timestamp_str="20261204_000000")
+
+    assert s10["step10_log_path"] == ""
+    assert s10["step10_run_json_path"] == ""
+    assert not os.path.exists(default_logs_dir), "Backend logs/ directory must NOT be created by default"
 
 

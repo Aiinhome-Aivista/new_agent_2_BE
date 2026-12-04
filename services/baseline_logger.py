@@ -18,14 +18,42 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 
+def disk_logs_enabled() -> bool:
+    """Return True only when backend disk log persistence is explicitly enabled."""
+    return os.getenv("ENABLE_DISK_LOGS", "false").lower() in ("true", "1", "yes")
+
+
+def disk_artifacts_enabled() -> bool:
+    """Return True only when backend disk step-artifact JSON persistence is explicitly enabled."""
+    return os.getenv("ENABLE_DISK_ARTIFACTS", "false").lower() in ("true", "1", "yes")
+
+
+def resolve_logs_dir(logs_dir: Optional[str] = None) -> str:
+    """
+    Resolve optional disk log/artifact directory.
+    Returns "" and never creates `logs/` unless disk logging or disk artifacts
+    are explicitly enabled via ENABLE_DISK_LOGS / ENABLE_DISK_ARTIFACTS.
+    """
+    if not (disk_logs_enabled() or disk_artifacts_enabled()):
+        return ""
+    if not logs_dir:
+        backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        logs_dir = os.path.join(backend_root, "logs")
+    try:
+        os.makedirs(logs_dir, exist_ok=True)
+    except Exception:
+        pass
+    return logs_dir
+
+
 class BaselineLogger:
     """
     Dedicated Logger for the Baseline Extraction Pipeline (EL / IFA).
     
     Guarantees:
     1. Direct terminal output with immediate flush (bypasses any stdout filtering).
-    2. Synchronous file persistence in both a unified log file (`logs/baseline_extraction.log`)
-       and a run-specific log file (`logs/baseline_p{project_id}_d{document_id}.log`).
+    2. Optional synchronous file persistence ONLY when `ENABLE_DISK_LOGS=true`
+       (disabled by default so no `logs/` directory or `.log` files are created).
     3. Clear, structured reporting of INPUT, PROCESS, and OUTPUT for every step.
     """
 
@@ -33,25 +61,35 @@ class BaselineLogger:
         self.project_id = project_id
         self.document_id = document_id
         self.timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._disk_enabled = disk_logs_enabled()
 
-        if log_dir is None:
-            # Backend root directory: new_agent_2_BE/logs
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            self.log_dir = os.path.join(backend_root, "logs")
+        if self._disk_enabled:
+            if not log_dir:
+                backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                self.log_dir = os.path.join(backend_root, "logs")
+            else:
+                self.log_dir = log_dir
+
+            try:
+                os.makedirs(self.log_dir, exist_ok=True)
+            except Exception:
+                pass
+
+            self.unified_log_path = os.path.join(self.log_dir, "baseline_extraction.log")
+            self.run_log_path = os.path.join(self.log_dir, f"baseline_p{project_id}_d{document_id}.log")
+            self.run_timestamp_log_path = os.path.join(self.log_dir, f"baseline_p{project_id}_d{document_id}_{self.timestamp_str}.log")
+            self.step1_log_path = os.path.join(self.log_dir, f"step1_document_parsing_p{project_id}_d{document_id}.log")
+            self.step2_log_path = os.path.join(self.log_dir, f"step2_scope_sections_p{project_id}_d{document_id}.log")
+            self.step3_log_path = os.path.join(self.log_dir, f"step3_candidate_extraction_p{project_id}_d{document_id}.log")
         else:
-            self.log_dir = log_dir
+            self.log_dir = ""
+            self.unified_log_path = ""
+            self.run_log_path = ""
+            self.run_timestamp_log_path = ""
+            self.step1_log_path = ""
+            self.step2_log_path = ""
+            self.step3_log_path = ""
 
-        try:
-            os.makedirs(self.log_dir, exist_ok=True)
-        except Exception:
-            pass
-
-        self.unified_log_path = os.path.join(self.log_dir, "baseline_extraction.log")
-        self.run_log_path = os.path.join(self.log_dir, f"baseline_p{project_id}_d{document_id}.log")
-        self.run_timestamp_log_path = os.path.join(self.log_dir, f"baseline_p{project_id}_d{document_id}_{self.timestamp_str}.log")
-        self.step1_log_path = os.path.join(self.log_dir, f"step1_document_parsing_p{project_id}_d{document_id}.log")
-        self.step2_log_path = os.path.join(self.log_dir, f"step2_scope_sections_p{project_id}_d{document_id}.log")
-        self.step3_log_path = os.path.join(self.log_dir, f"step3_candidate_extraction_p{project_id}_d{document_id}.log")
         self.current_step = None
         self._lock = threading.Lock()
 
@@ -72,7 +110,7 @@ class BaselineLogger:
                 except Exception:
                     pass
 
-        if os.getenv("ENABLE_DISK_LOGS", "true").lower() in ("true", "1", "yes"):
+        if self._disk_enabled and disk_logs_enabled() and self.log_dir:
             try:
                 with self._lock:
                     if not os.path.exists(self.log_dir):
@@ -180,20 +218,27 @@ class BaseStepInspectorLogger:
         self.project_id = project_id
         self.document_id = document_id
         self.timestamp_str = timestamp_str
+        self._disk_enabled = disk_logs_enabled()
 
-        if log_dir is None:
-            backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            self.log_dir = os.path.join(backend_root, "logs")
+        if self._disk_enabled:
+            if not log_dir:
+                backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                self.log_dir = os.path.join(backend_root, "logs")
+            else:
+                self.log_dir = log_dir
+
+            try:
+                os.makedirs(self.log_dir, exist_ok=True)
+            except Exception:
+                pass
+
+            self.run_log_path = os.path.join(self.log_dir, f"{step_prefix}_p{project_id}_d{document_id}_{timestamp_str}.log")
+            self.active_log_path = os.path.join(self.log_dir, f"{step_prefix}_p{project_id}_d{document_id}.log")
         else:
-            self.log_dir = log_dir
+            self.log_dir = ""
+            self.run_log_path = ""
+            self.active_log_path = ""
 
-        try:
-            os.makedirs(self.log_dir, exist_ok=True)
-        except Exception:
-            pass
-
-        self.run_log_path = os.path.join(self.log_dir, f"{step_prefix}_p{project_id}_d{document_id}_{timestamp_str}.log")
-        self.active_log_path = os.path.join(self.log_dir, f"{step_prefix}_p{project_id}_d{document_id}.log")
         self._lock = threading.Lock()
 
     def _format_timestamp(self) -> str:
@@ -213,7 +258,7 @@ class BaseStepInspectorLogger:
                 except Exception:
                     pass
 
-        if os.getenv("ENABLE_DISK_LOGS", "true").lower() in ("true", "1", "yes"):
+        if self._disk_enabled and disk_logs_enabled() and self.log_dir:
             try:
                 with self._lock:
                     if not os.path.exists(self.log_dir):
