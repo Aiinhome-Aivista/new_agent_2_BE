@@ -308,7 +308,7 @@ class RecurringDeliverableService:
     def detect_recurring(cls, candidates: list[dict], document_text: str = "") -> list[dict]:
         """
         Runs regex cadence detection first (0 tokens), then short LLM obligation-check
-        only for cadence-detected items. (Used by baseline_graph.py node_detect_recurrence)
+        only for cadence-detected items.
         """
         cadence_candidates = []
         for i in (candidates or []):

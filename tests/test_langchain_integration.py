@@ -3,8 +3,8 @@ Unit and Integration Tests for LangChain Implementation in Agent 12.
 Verifies:
 1. LangChain model initialization & retry policy
 2. LCEL extraction chains with Pydantic structured output
-3. StatusIngestionAgent and ReconciliationAgent structured output paths
-4. RAG text splitting via LangChain RecursiveCharacterTextSplitter
+3. RAG text splitting via LangChain RecursiveCharacterTextSplitter
+4. LLMService.generate_structured delegation to LangChainService
 """
 
 import pytest
@@ -18,8 +18,6 @@ from agents.llm_schemas import (
     ScopeExtractionOutput,
     ScopeItemExtracted,
 )
-from agents.status_ingestion_agent import StatusIngestionAgent
-from agents.reconciliation_agent import ReconciliationAgent
 
 
 def test_01_langchain_chat_model_initialization():
@@ -100,64 +98,6 @@ def test_04_lcel_chain_creation():
         temperature=0.0,
     )
     assert hasattr(chain, "invoke")
-
-
-def test_05_status_ingestion_agent_with_langchain():
-    """Verify StatusIngestionAgent extracts status using structured output."""
-    mock_status = StatusIngestionSchema(
-        activities=[
-            {
-                "activity_name": "API Gateway Setup",
-                "activity_status": "COMPLETED",
-                "progress_percentage": 100.0,
-                "confidence": 0.95,
-            }
-        ],
-        new_requests=[],
-        blockers=[],
-        action_items=[],
-        decisions=[],
-        risks_mentioned=[],
-        stakeholder_comments=[],
-        resolved_items=[],
-    )
-
-    with patch.object(LLMService, "generate_structured", return_value=mock_status):
-        result = StatusIngestionAgent.extract_status("Sample meeting minutes...")
-        assert isinstance(result, dict)
-        assert "activities" in result
-        assert len(result["activities"]) == 1
-        assert result["activities"][0]["activity_name"] == "API Gateway Setup"
-        assert result["activities"][0]["activity_status"] == "COMPLETED"
-
-
-def test_06_reconciliation_agent_with_langchain():
-    """Verify ReconciliationAgent uses structured schema and handles scoring."""
-    mock_risk = ReconciliationRiskSchema(
-        is_out_of_scope=False,
-        risk_score=35,
-        risk_level="MEDIUM",
-        risk_category="DELAY",
-        description="Delivery timeline delayed by 4 days due to staging env issue.",
-        reasoning="Staging environment provisioning took longer than planned.",
-        confidence=0.88,
-        requires_escalation=False,
-    )
-
-    with patch.object(LLMService, "generate_structured", return_value=mock_risk), \
-         patch("tools.mcp_tools.MCPTools.get_project_context", return_value={"procedural_rules": "rules"}), \
-         patch("tools.mcp_tools.MCPTools.search_baseline", return_value=[]):
-
-        assessment = ReconciliationAgent.evaluate_risk(
-            project_id=1,
-            item={"name": "Staging Setup", "evidence_text": "waiting for staging env"},
-            item_type="ACTIVITY",
-        )
-        assert isinstance(assessment, dict)
-        assert assessment["risk_score"] == 35
-        assert assessment["risk_level"] == "MEDIUM"
-        assert assessment["risk_category"] == "DELAY"
-        assert assessment["is_out_of_scope"] is False
 
 
 def test_07_llm_service_generate_structured_delegation():
