@@ -268,3 +268,66 @@ def test_08_no_logs_directory_or_files_created_by_default(capsys):
     assert not os.path.exists(default_logs_dir), "Backend logs/ directory must NOT be created by default"
 
 
+def test_09_project_plan_service_uses_relational_db_only():
+    """Verify ProjectPlanService freezes and loads plans via DB without creating storage/ on disk."""
+    import json
+    from services.project_plan_service import ProjectPlanService
+
+    backend_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    storage_dir = os.path.join(backend_root, "storage")
+    assert not hasattr(ProjectPlanService, "PLAN_STORAGE_DIR")
+
+    stored_rows = {}
+
+    class FakeCursor:
+        def __init__(self):
+            self._last_row = None
+
+        def execute(self, sql, params=None):
+            q = " ".join(sql.split()).upper()
+            if q.startswith("SELECT MAX(VERSION)"):
+                pid = params[0]
+                vers = [v for (p, v) in stored_rows if p == pid]
+                self._last_row = {"max_v": max(vers) if vers else None}
+            elif q.startswith("INSERT INTO PROJECT_PLANS"):
+                pid, bid, ver, pjson = params
+                stored_rows[(pid, ver)] = {
+                    "version": ver,
+                    "status": "APPROVED",
+                    "is_provisional": False,
+                    "plan_data": pjson,
+                }
+            elif "FROM PROJECT_PLANS WHERE PROJECT_ID = %S AND STATUS = 'APPROVED'" in q:
+                pid = params[0]
+                vers = sorted([v for (p, v) in stored_rows if p == pid], reverse=True)
+                self._last_row = stored_rows[(pid, vers[0])] if vers else None
+            else:
+                self._last_row = None
+
+        def fetchone(self):
+            return self._last_row
+
+    cur = FakeCursor()
+    plan = ProjectPlanService.freeze_plan(
+        cur,
+        project_id=999,
+        baseline_id=55,
+        baseline_data={
+            "contract": {"contract_start_date": "2027-01-22", "contract_end_date": "2027-04-30"},
+            "work_items": [{"candidate_id": "wi_1", "name": "Build API"}],
+            "customer_dependencies": [],
+            "milestones": [],
+            "commitments": {"consolidated": []},
+        },
+        user_id=1,
+    )
+    assert plan["version"] == 1
+    assert (999, 1) in stored_rows
+
+    loaded = ProjectPlanService.get_latest_plan(cur, project_id=999)
+    assert loaded["status"] == "APPROVED"
+    assert loaded["version"] == 1
+    assert json.loads(stored_rows[(999, 1)]["plan_data"])["summary"]["total_work_items"] == 1
+    assert not os.path.exists(storage_dir), "storage/ directory must NOT be created"
+
+
