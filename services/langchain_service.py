@@ -59,11 +59,35 @@ class LangChainService:
         temperature: float = 0.0,
     ) -> Any:
         """
-        Returns a configured LangChain ChatModel instance.
-        Defaults to ChatGoogleGenerativeAI backed by settings.GEMINI_API_KEY.
+        Returns a configured LangChain ChatModel instance routed by settings.LLM_PROVIDER.
+        Supports Google Gemini, OpenAI, and Ollama / OpenAI-compatible local models.
         """
         cls.setup_langsmith_tracing()
         provider = str(getattr(settings, "LLM_PROVIDER", "gemini")).strip().lower()
+
+        if provider in ("ollama", "custom", "local"):
+            from services.llm_service import LLMService
+            base_url = LLMService.resolve_ollama_base_url()
+            effective_model = LLMService.resolve_ollama_model(model_name=model_name)
+            cache_key = f"{provider}:{base_url}:{effective_model}:{temperature}"
+            if cache_key in cls._cached_models:
+                return cls._cached_models[cache_key]
+            try:
+                import importlib
+                openai_mod = importlib.import_module("langchain_openai")
+                ChatOpenAI = getattr(openai_mod, "ChatOpenAI")
+                model = ChatOpenAI(
+                    model=effective_model,
+                    temperature=temperature,
+                    api_key="ollama",
+                    base_url=f"{base_url}/v1",
+                    timeout=int(getattr(settings, "LLM_TIMEOUT", 300) or 300),
+                )
+                cls._cached_models[cache_key] = model
+                return model
+            except Exception as e:
+                logger.warning(f"[LangChainService] Failed to initialize Ollama ChatOpenAI ({effective_model}): {e}")
+
         effective_model = model_name or settings.GEMINI_MODEL or "gemini-flash-lite-latest"
         cache_key = f"{provider}:{effective_model}:{temperature}"
 
@@ -71,7 +95,21 @@ class LangChainService:
             return cls._cached_models[cache_key]
 
         model = None
-        if (provider == "gemini" or settings.GEMINI_API_KEY) and settings.GEMINI_API_KEY:
+        if provider == "openai" and settings.OPENAI_API_KEY:
+            try:
+                import importlib
+                openai_mod = importlib.import_module("langchain_openai")
+                ChatOpenAI = getattr(openai_mod, "ChatOpenAI")
+                model = ChatOpenAI(
+                    model=model_name or settings.OPENAI_MODEL or "gpt-4o-mini",
+                    temperature=temperature,
+                    api_key=settings.OPENAI_API_KEY,
+                    base_url=settings.OPENAI_BASE_URL or None,
+                )
+            except Exception as e:
+                logger.warning(f"[LangChainService] Failed to initialize ChatOpenAI: {e}")
+
+        if model is None and (provider == "gemini" or settings.GEMINI_API_KEY) and settings.GEMINI_API_KEY:
             try:
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 model = ChatGoogleGenerativeAI(
@@ -96,14 +134,14 @@ class LangChainService:
                     base_url=settings.OPENAI_BASE_URL or None,
                 )
             except Exception as e:
-                logger.warning(f"[LangChainService] Failed to initialize ChatOpenAI: {e}")
+                logger.warning(f"[LangChainService] Failed to initialize ChatOpenAI fallback: {e}")
 
         if model is not None:
             cls._cached_models[cache_key] = model
             return model
 
         raise RuntimeError(
-            "LangChain ChatModel could not be initialized. Please configure GEMINI_API_KEY or OPENAI_API_KEY."
+            "LangChain ChatModel could not be initialized. Configure GEMINI_API_KEY, OPENAI_API_KEY, or LLM_PROVIDER=ollama."
         )
 
     @classmethod
@@ -148,13 +186,14 @@ class LangChainService:
         system_prompt: Optional[str] = None,
         temperature: float = 0.0,
         fallback_key: Optional[str] = None,
+        model_name: Optional[str] = None,
     ) -> T:
         """
         Executes structured extraction using LangChain with token-level schema enforcement.
         Falls back to LLMService.generate_json() if LangChain is unavailable or fails.
         """
         try:
-            model = cls.get_chat_model(temperature=temperature)
+            model = cls.get_chat_model(model_name=model_name, temperature=temperature)
             structured_model = model.with_structured_output(schema_class)
 
             if system_prompt:
@@ -177,7 +216,7 @@ class LangChainService:
                 f"[LangChainService] invoke_structured failed with ({e}), falling back to generate_json"
             )
             from services.llm_service import LLMService
-            raw = LLMService.generate_json(prompt, temperature=temperature)
+            raw = LLMService.generate_json(prompt, temperature=temperature, model_name=model_name)
             if isinstance(raw, list) and fallback_key:
                 raw = {fallback_key: raw}
             if isinstance(raw, dict):
@@ -190,6 +229,7 @@ class LangChainService:
         prompt: str,
         system_prompt: Optional[str] = None,
         temperature: float = 0.2,
+        model_name: Optional[str] = None,
     ) -> str:
         """
         Executes text generation using LangChain LCEL:
@@ -206,11 +246,11 @@ class LangChainService:
 
             chain = (
                 ChatPromptTemplate.from_messages(messages)
-                | cls.get_chat_model(temperature=temperature)
+                | cls.get_chat_model(model_name=model_name, temperature=temperature)
                 | StrOutputParser()
             )
             return chain.invoke({"user_prompt": prompt})
         except Exception as e:
             logger.warning(f"[LangChainService] invoke_text failed ({e}), falling back to LLMService.generate")
             from services.llm_service import LLMService
-            return LLMService.generate(prompt, temperature=temperature)
+            return LLMService.generate(prompt, temperature=temperature, model_name=model_name)

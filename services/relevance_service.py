@@ -25,8 +25,8 @@ class RelevanceService:
 
     @classmethod
     def _get_profile_embedding(cls, doc_type: str, profile_text: str) -> list[float]:
-        """Get or compute the embedding for a reference profile (cached)."""
-        cache_key = f"{doc_type}:{hash(profile_text)}"
+        """Get or compute the embedding for a reference profile (cached per embedding model)."""
+        cache_key = f"{EmbeddingService.get_active_model_key()}:{doc_type}:{hash(profile_text)}"
         if cache_key not in cls._profile_cache:
             cls._profile_cache[cache_key] = EmbeddingService.encode(profile_text)
         return cls._profile_cache[cache_key]

@@ -168,6 +168,68 @@ class DocumentService:
         return cleaned_markdown
 
     @classmethod
+    def chunk_with_llm(cls, text: str) -> List[str]:
+        """
+        Optionally refines document splitting into coherent topical chunks using
+        the configured chunking LLM (e.g. Ollama qwen2.5:1.5b), falling back cleanly
+        to deterministic chunk_text() on errors.
+        """
+        if not text or not text.strip():
+            return []
+        if not getattr(settings, "ENABLE_LLM_CHUNKING", False):
+            return chunk_text(text)
+
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        from services.llm_service import LLMService
+
+        window_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=max(2500, int(getattr(settings, "CHUNK_SIZE", 1000)) * 3),
+            chunk_overlap=int(getattr(settings, "CHUNK_OVERLAP", 200)),
+            separators=["\n\n", "\n", ". ", " ", ""],
+        )
+        windows = window_splitter.split_text(text)
+        refined_chunks: List[str] = []
+
+        chunk_url = (
+            getattr(settings, "CHUNKING_API_URL", "")
+            or getattr(settings, "LLM_API_URL", "")
+            or "http://localhost:11434"
+        )
+        chunk_model = getattr(settings, "CHUNKING_MODEL", "") or "qwen2.5:1.5b"
+
+        for window in windows:
+            if len(window) <= getattr(settings, "CHUNK_SIZE", 1000):
+                refined_chunks.append(window.strip())
+                continue
+            prompt = (
+                "Split the following contract/document excerpt into self-contained semantic chunks, "
+                "keeping headings, tables, obligations, dates, and bullets together cleanly without rewriting or omitting text. "
+                'Return strict JSON: {"chunks": ["chunk 1 verbatim...", "chunk 2 verbatim..."]}.\n\n'
+                f"Excerpt:\n{window}"
+            )
+            try:
+                raw_text = LLMService._call_ollama(
+                    prompt,
+                    temperature=0.0,
+                    top_k=1,
+                    top_p=1.0,
+                    model_name=chunk_model,
+                    base_url_override=chunk_url,
+                    response_format="json",
+                )
+                res = LLMService.extract_json(raw_text)
+                items = res.get("chunks") if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                valid = [str(c).strip() for c in (items or []) if str(c).strip()]
+                if valid:
+                    refined_chunks.extend(valid)
+                else:
+                    refined_chunks.extend(chunk_text(window))
+            except Exception:
+                refined_chunks.extend(chunk_text(window))
+
+        return refined_chunks or chunk_text(text)
+
+    @classmethod
     def process_markdown_into_chunks(cls, markdown_text: str) -> List[Dict[str, Any]]:
         """
         Splits Markdown text using header-aware splitting (H1, H2, H3),
@@ -194,7 +256,11 @@ class DocumentService:
                 header_titles = [f"# {v}" for k, v in split.metadata.items() if v]
                 header_prefix = "\n".join(header_titles) if header_titles else ""
 
-                sub_chunks = chunk_text(split.page_content)
+                sub_chunks = (
+                    cls.chunk_with_llm(split.page_content)
+                    if getattr(settings, "ENABLE_LLM_CHUNKING", False)
+                    else chunk_text(split.page_content)
+                )
                 for chunk in sub_chunks:
                     full_text = f"{header_prefix}\n\n{chunk}" if header_prefix else chunk
                     all_chunks.append({
@@ -209,7 +275,11 @@ class DocumentService:
         except Exception as e:
             print(f"Notice: Header-aware markdown splitting fallback to standard chunking: {e}")
 
-        chunks = chunk_text(markdown_text)
+        chunks = (
+            cls.chunk_with_llm(markdown_text)
+            if getattr(settings, "ENABLE_LLM_CHUNKING", False)
+            else chunk_text(markdown_text)
+        )
         return [{"page_number": None, "text": chunk, "chunk_index": idx} for idx, chunk in enumerate(chunks)]
 
     @staticmethod

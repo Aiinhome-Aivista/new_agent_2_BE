@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     JWT_EXPIRY_MINUTES: int = 480
     
     # ── LLM Configuration ─────────────────────────────────────────────────────
-    LLM_PROVIDER: str = "gemini"  # Options: "gemini", "openai", "claude", "azure_openai", "custom"
+    LLM_PROVIDER: str = "gemini"  # Options: "gemini", "openai", "claude", "azure_openai", "ollama", "custom"
     
     # 1. Google Gemini Settings
     GEMINI_API_KEY: str = ""
@@ -112,12 +112,24 @@ class Settings(BaseSettings):
     AZURE_OPENAI_DEPLOYMENT: str = "gpt-4o"
     AZURE_OPENAI_API_VERSION: str = "2024-02-01"
     
-    # 5. Local / Custom LLM (Ollama, vLLM, FastChat)
-    LLM_API_URL: str = ""
-    LLM_MODEL: str = "mistral-small:24b"
+    # 5. Local / Ollama LLM (used when LLM_PROVIDER is "ollama" or "custom")
+    LLM_API_URL: str = "http://localhost:11434"
+    LLM_MODEL: str = "qwen2.5:3b"
     LLM_TIMEOUT: int = 300
     
+    # ── Chunking Models (Optional LLM Semantic Chunking) ──────────────────────
+    ENABLE_LLM_CHUNKING: bool = False
+    CHUNKING_API_URL: str = ""  # Defaults to LLM_API_URL if blank
+    CHUNKING_MODEL: str = "qwen2.5:1.5b"
+
+    # ── Embedding Models ──────────────────────────────────────────────────────
+    EMBEDDING_PROVIDER: str = "huggingface"  # Options: "huggingface" | "ollama" | "gemini" | "openai"
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"  # Options: nomic-embed-text, qwen3-embedding:0.6b
+    GEMINI_EMBEDDING_API_KEY: str = ""  # Optional override; falls back to GEMINI_API_KEY
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    OPENAI_EMBEDDING_API_KEY: str = ""  # Optional override; falls back to OPENAI_API_KEY
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     
     CHROMA_PATH: str = "data/chroma_db"
     UPLOAD_PATH: str = "data/uploads"

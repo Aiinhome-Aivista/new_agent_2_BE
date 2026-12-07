@@ -22,7 +22,10 @@ class RAGService:
 
     @classmethod
     def split_text_into_chunks(cls, text: str, chunk_size: Optional[int] = None, chunk_overlap: Optional[int] = None) -> List[str]:
-        """Splits raw document text into semantic chunks using LangChain text splitters."""
+        """Splits raw document text into semantic chunks using LLM chunking (if enabled) or LangChain text splitters."""
+        if getattr(settings, "ENABLE_LLM_CHUNKING", False) and chunk_size is None and chunk_overlap is None:
+            from services.document_service import DocumentService
+            return DocumentService.chunk_with_llm(text)
         splitter = cls.get_text_splitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         return splitter.split_text(text)
 

@@ -248,29 +248,61 @@ class AzureVectorSearchProvider(BaseVectorStoreProvider):
     def get_collection(self) -> Any:
         """
         Returns a collection-like adapter wrapper for backward compatibility
-        with legacy Chroma collection.get() calls.
+        with legacy Chroma collection.get() and collection.query() calls.
         """
         class _AzureCollectionAdapter:
             def __init__(self, provider):
                 self._provider = provider
 
-            def get(self, where=None, limit=10, include=None):
+            @staticmethod
+            def _extract_ids(where: Optional[Dict[str, Any]]):
                 p_id = None
                 d_id = None
                 if where:
-                    and_list = where.get("$and", [])
-                    for cond in and_list:
+                    if "project_id" in where:
+                        v = where["project_id"]
+                        p_id = v.get("$eq", v) if isinstance(v, dict) else v
+                    if "document_id" in where:
+                        v = where["document_id"]
+                        d_id = v.get("$eq", v) if isinstance(v, dict) else v
+                    for cond in where.get("$and", []):
                         if "project_id" in cond:
-                            p_val = cond["project_id"]
-                            p_id = p_val.get("$eq", p_val) if isinstance(p_val, dict) else p_val
+                            v = cond["project_id"]
+                            p_id = v.get("$eq", v) if isinstance(v, dict) else v
                         if "document_id" in cond:
-                            d_val = cond["document_id"]
-                            d_id = d_val.get("$eq", d_val) if isinstance(d_val, dict) else d_val
+                            v = cond["document_id"]
+                            d_id = v.get("$eq", v) if isinstance(v, dict) else v
+                return p_id, d_id
 
+            def get(self, where=None, limit=10, include=None):
+                p_id, d_id = self._extract_ids(where)
                 if p_id is not None and d_id is not None:
                     probe = self._provider.probe_document(int(p_id), int(d_id))
                     return {"ids": probe.get("ids", [])}
                 return {"ids": []}
+
+            def query(self, query_embeddings, n_results=10, where=None, include=None):
+                p_id, d_id = self._extract_ids(where)
+                if p_id is None or not query_embeddings:
+                    return {"documents": [[]], "metadatas": [[]], "distances": [[]], "ids": [[]]}
+                res = self._provider.search(int(p_id), query_embeddings[0], top_k=max(n_results, 20) if d_id is not None else n_results)
+                if d_id is None:
+                    return res
+                # Filter by document_id when scoped to a specific document
+                docs, metas, dists, ids = [], [], [], []
+                r_docs = (res.get("documents") or [[]])[0]
+                r_metas = (res.get("metadatas") or [[]])[0]
+                r_dists = (res.get("distances") or [[]])[0]
+                r_ids = (res.get("ids") or [[]])[0]
+                for i, meta in enumerate(r_metas):
+                    if meta and meta.get("document_id") == int(d_id):
+                        ids.append(r_ids[i] if i < len(r_ids) else "")
+                        docs.append(r_docs[i] if i < len(r_docs) else "")
+                        metas.append(meta)
+                        dists.append(r_dists[i] if i < len(r_dists) else 0.0)
+                        if len(ids) >= n_results:
+                            break
+                return {"documents": [docs], "metadatas": [metas], "distances": [dists], "ids": [ids]}
 
         return _AzureCollectionAdapter(self)
 
